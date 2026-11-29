@@ -93,6 +93,8 @@ struct PlayerState {
 
 // A slot owns a persistent unit; transport/input ownership is kept separately
 // in PlayerState only while a human or bot occupies it.
+enum class BotDifficulty { Lobby, Mode, Casual, Hardcore, Expert };
+
 struct LobbySlot {
     PlayerID id = 0;
     uint32_t order = 0;
@@ -100,6 +102,7 @@ struct LobbySlot {
     std::string name;
     int team = 1;
     bool is_bot = true;
+    BotDifficulty bot_difficulty = BotDifficulty::Lobby;
 };
 
 struct MorphTargetStateStorage {

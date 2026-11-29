@@ -1324,6 +1324,14 @@ def _bot_escort_stealth(ctx):
 SCENARIOS["bot_escort_stealth"] = _bot_escort_stealth
 
 
+def _survival_bot_defense(ctx):
+    from .bot_escort_suite import survival_bot_defense
+    return survival_bot_defense(ctx)
+
+
+SCENARIOS["survival_bot_defense"] = _survival_bot_defense
+
+
 def _mode_settings_lobby(ctx):
     from .mode_settings_suite import mode_settings_lobby
     return mode_settings_lobby(ctx)
@@ -1572,6 +1580,12 @@ def _session_saves(ctx):
 
 SCENARIOS["session_saves"] = _session_saves
 
+def _versus_inventory(ctx):
+    from .session_saves_suite import versus_inventory
+    return versus_inventory(ctx)
+
+SCENARIOS["versus_inventory"] = _versus_inventory
+
 def _session_saves_solo(ctx):
     from .session_saves_suite import session_saves_solo
     return session_saves_solo(ctx)
@@ -1653,6 +1667,14 @@ def _survival_recall(ctx):
 
 
 SCENARIOS["survival_recall"] = _survival_recall
+
+
+def _shared_party_upgrades(ctx):
+    from .shared_party_upgrades_suite import shared_party_upgrades
+    return shared_party_upgrades(ctx)
+
+
+SCENARIOS["shared_party_upgrades"] = _shared_party_upgrades
 
 
 def _survival_rewards(ctx):
@@ -1757,3 +1779,11 @@ def _survival_downed_host(ctx):
 
 
 SCENARIOS["survival_downed_host"] = _survival_downed_host
+
+
+def _deathmatch(ctx):
+    from .deathmatch_suite import deathmatch
+    return deathmatch(ctx)
+
+
+SCENARIOS["deathmatch"] = _deathmatch

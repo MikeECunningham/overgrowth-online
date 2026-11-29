@@ -41,6 +41,7 @@ void ResetAttempt();
 void CampaignComplete();
 bool BeginShop(bool campaign_final = false);
 bool ShopOpen();
+bool ShopHealingEnabled();
 bool LoopChosen();
 Json::Value View(uint32_t actor, uint32_t target);
 bool Act(uint32_t actor, uint32_t target, const std::string& action, const std::string& key,

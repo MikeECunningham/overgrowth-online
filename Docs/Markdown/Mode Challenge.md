@@ -92,9 +92,8 @@ durability, outgoing damage and current run pressure.
 
 **XP shop** and **Free upgrade choice** are independent. The shop starts on
 and lets players spend committed XP between campaign levels or Arena matches.
-With **Free upgrade choice** enabled, each new campaign checkpoint or completed
-Arena round rolls separately for each participating human player. A successful
-roll offers up to four eligible shop upgrades. Pick one for free with **1–4**
+With **Free upgrade choice** enabled, each new campaign checkpoint, Arena round
+end or Survival battery clear can offer up to four eligible shop upgrades. Pick one for free with **1–4**
 or the matching numpad keys. On a controller, D-pad up, right, down and left
 choose cards 1, 2, 3 and 4 respectively. The other players can keep playing. Offers wait
 for their owner and saves retain outstanding choices with their slots.
@@ -105,9 +104,16 @@ Luck starts at a 20% chance per roll. The first rank raises it to 24%. Each
 new rank adds a smaller bonus until rank 20, which adds one percentage point
 and brings the chance to 70%. Later ranks add one point each, reaching 100%
 at rank 50. Luck also increases the chance of drawing expensive upgrades.
+Each offer gets a draw weight of `1 / (1 + (price / budget)^1.2)`.
+The Luck budget starts at 100 XP and reaches the first recruit’s price at rank 20.
+A card at the budget has weight 0.50. At twice the budget its weight is about 0.30.
 A player can improve both odds by buying Luck in the shop or taking
-it as a free upgrade. In shared mode the team shares its Luck rank, and each
-player still gets a separate roll.
+it as a free upgrade. In independent mode each fighter rolls separately. In
+shared mode all participating humans and companion bots contribute their own
+Luck. If any roll succeeds, the host picks once for the team of one randomly
+selected successful fighter. That fighter's Luck sets the odds of drawing
+expensive upgrades. Two fighters at 20% give a 36% chance of a choice, and
+three give 48.8%. The HUD shows the combined chance for the connected roster.
 
 These modes have independent checkboxes for damage dealt, kills, damage taken
 and defeat. Kill rewards start enabled. With damage rewards enabled, dealing a
@@ -182,16 +188,28 @@ restores the saved cosmetic collection.
 
 **Independent upgrades** give each player a wallet and an individual shop on
 their screen. Use the target selector for self or friendly bots. **Shared
-upgrades** give each team a wallet. The host manages every slot from one full-screen shop and readies for the whole lobby. Stats bought for a team apply to its human members. Gear and recruits bought for the team
-normally rotate between eligible humans. Armor rotates through everyone on
-the team, including bots. Each slot advances to its next material after every
-teammate owns the current tier for that slot. The host can change a player’s loadout using the target selector.
-Bots can receive gear and AI training. The multiplayer upgrade timer can
+upgrades** give each team a wallet. The host manages every slot from one full-screen shop and readies for the whole lobby. A stat purchase raises every eligible teammate and costs the sum of their individual prices. Race and armor purchases serve the lowest eligible tier, with humans first among ties. New weapons go first to an unarmed teammate. The shop considers weapons picked up in play and purchases still waiting to be issued. Among equally equipped fighters, it uses the usual rotation. One AI training card serves the least-trained bot, including new arrivals. Each slot advances to its next material after every
+teammate owns the current tier for that slot. The host assigns loadouts in Equipment.
+Shared armor, race and bot training cards show how many eligible teammates
+already meet the offered tier. Weapon cards show how many own that category.
+Each segment of the bar represents one teammate. A new recruit counts immediately.
+Each bot slot has a **Bot difficulty** selector. **Lobby** inherits the base
+enemy difficulty. **Mode** uses the mode's default, which is Casual in
+Survival, and otherwise falls back to Lobby when the mode has no default.
+The host can also choose Casual, Hardcore or Expert directly. Purchased AI
+training raises the bot from its current tier. Reassigning its slot to a human
+keeps the training for when a bot next occupies that slot.
+
+The multiplayer upgrade timer can
 advance everyone after 10, 15, 30, 60 or 120 seconds.
 Independent Survival shops wait for the surviving players. Solo Campaign and Arena shops wait for the player.
 The host can select **Force finish** beside Ready to close the shop for every seat.
 
-Fighters recover at each new level, match or battery by default. With **Shop healing** enabled, **H** or **L2** buys the displayed heal for the selected target.
+Fighters recover at each new level, match or battery by default. Equipment lists the shopper first and gives each teammate a separate section. In individual mode the dropdown selects whose upgrades to buy. In shared mode the host buys upgrades directly and can assign any team weapon to a teammate by selecting it in their section. Each purchased copy equips one fighter at a time.
+
+With **Shop healing** enabled, the button beside a teammate spends the shopper’s XP, or that team’s shared XP. **Heal All** spends available XP on the lowest health first and raises equally injured teammates together. **H** or **L2** heals the shopper in individual mode and activates Heal All in shared mode. A downed Survival teammate counts as fully injured and revives with the health paid for. With shop healing unavailable, downed members of surviving teams revive after shopping ends.
+
+Companions and enemy AI hold position while the party shops. Shop shortcuts require a fresh press to perform a gameplay action after the shop closes.
 **Space** or **R2** toggles Ready. Chat suppresses both keyboard shortcuts.
 **E** or the controller’s confirm button activates the focused control. Stats, armor,
 daggers, main-hand weapons and character upgrades each start their own row.
@@ -207,21 +225,22 @@ rank 20, while purchase prices continue to rise.
 | Fall resistance | Same prices as the other stats | The first rank reduces damage from a high-speed landing by about 10.7%. It also protects ragdolls during long descents. The character's authored fall multiplier still applies, and level death volumes enforce their map boundaries. |
 | Passive or active stealth | Same prices as the other stats | Sight and hearing ranges shrink by 7% of their original range at rank 1 and by 0.25% per rank from rank 20 onward. |
 | Luck | Same prices as the other stats | Increases the chance of a free choice and improves the odds of drawing higher-priced upgrades |
-| Restore health | Up to 8 + 2 per completed campaign level, Arena round or Survival wave | The card shows current price / maximum XP. The most depleted of permanent, temporary, blood and block health determines the price, rounded to the nearest XP. Any injury costs at least 1 XP. A healthy fighter shows 0 XP. If your balance is smaller than the quote, you can spend it all to repair that fraction of each health pool and reduce ongoing bleeding. A free choice heals in full. |
-| Race upgrade | 1,200 / 2,400 / 9,600 / 38,400 | Mouse → Rabbit → Cat → Dog → Wolf. Shared upgrades rotate among humans at the lowest race. Select a companion to upgrade it individually. Companions start as rabbits. |
+| Restore health | Up to 10 + 2.5 per completed campaign level, Arena round or Survival wave | The card shows current price / maximum XP. The most depleted of permanent, temporary, blood and block health determines the price, rounded to the nearest XP. Any injury costs at least 1 XP. A healthy fighter shows 0 XP. If your balance is smaller than the quote, you can spend it all to repair that fraction of each health pool and reduce ongoing bleeding. A free choice heals in full. |
+| Race upgrade | 1,200 / 2,400 / 9,600 / 38,400 | Mouse → Rabbit → Cat → Dog → Wolf. Shared upgrades rotate among humans and companions at the lowest race. Companions start as rabbits. |
 | Wood | 80–125 | First shoulder, forearm or thigh guard |
 | Chitin | 160–600 | Second limb guard or first chest, back or head piece |
 | Dog armor | 240–900 | Upgrades any Chitin slot |
 | Therium grey | 400–1,500 | Upgrades any Dog armor slot |
-| Daggers and throwing knives | 350 | Separate offhand toggle |
-| Sticks and scabbards, tools and torches, staves, machetes and hatchets | 450, 475, 500, 600 | Select one main-hand category |
-| Spears and glaives, swords, hammers, broadswords | 1,000, 1,200, 1,320, 1,480 | Select one main-hand category |
+| Daggers and throwing knives | 250 | Separate offhand toggle |
+| Sticks and scabbards, tools and torches, staves, machetes and hatchets | 600, 650, 750, 850 | Select one main-hand category |
+| Hammers | 1,320 | Select one main-hand category |
+| Spears, glaives, swords, rapiers and broadswords | 1,500 | Select one main-hand category |
 | Recruit | 2,400 for the team's first | Starts at Casual AI. Subsequent recruits cost 2.25× the preceding price |
 | Train a bot | 1,800, 3,400, then 8,600 | Hardcore, Expert, then Nightmare. Nightmare earns XP and buys its lowest stat ranks at each shop |
 
 Equipment lists each race the selected fighter can wear, from their starting race
 through their highest purchase. Selecting a race is free. A new purchase equips
-the new race. Shared purchases go to the next human with the lowest *purchased*
+the new race. Shared purchases go to the next teammate with the lowest *purchased*
 tier, even when a teammate chooses to wear a lower tier. Companions keep a
 separate selection. Save cards preserve the owned range and equipped race for
 each unit.
@@ -242,8 +261,15 @@ applies otherwise. Bone health reduces blunt damage and extends resistance to a 
 ### Weapon categories and skins
 
 A shop unlock buys a gameplay category. Its new weapon uses the recipient's
-selected skin. Bots receive the mundane skin. A dropped, stolen, recovered or
-sold item retains its appearance. Its resale price comes from the category.
+selected skin. New companions start with their own base gear. Shared armor and
+weapon cards become available again when a recruit is missing that upgrade.
+The equipment list shows the supporting hand of a two-handed weapon. Only the primary grip has a sale button for a saleable weapon.
+Bots receive the mundane skin. Purchased weapons remain identifiable through
+drops and pickups and stay out of resale. Other carried weapons sell for 50%
+of the category price. The host can use **Sell floor trash** in Equipment or
+press **F** or **Square** (**X** on Xbox) from either shop tab to sell loose
+weapons across the map for 10%. The proceeds go to the host’s
+individual wallet or the host team’s shared pool.
 Existing saves merge variant purchases and pending reward cards into the same
 categories. Painted flint knives share the plain flint knife's category.
 The Cinderbreathe knife, spear, sword, broadsword and sword scabbard share

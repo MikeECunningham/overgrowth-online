@@ -103,6 +103,7 @@ class ItemObject : public Object {
     vec3 GetPhysicsPosition();
     void SetPhysicsTransform(const mat4& transform);
     bool IsThrownStraight() const { return thrown_ == kThrownStraight; }  // Overgrowth Online
+    bool IsInFlight() const { return last_held_char_id_ >= 0 && (thrown_ == kThrown || thrown_ == kThrownStraight); }
     double net_released_ms = -1e9;  // Overgrowth Online: when a network throw or drop let go of it
     void SetVelocities(const vec3& linear_vel, const vec3& angular_vel);
     void SetInterpolation(int count, int period);

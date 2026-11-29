@@ -55,6 +55,7 @@ def enemy_armor_integrity(ctx):
 
     _code(host, 'LobbyBeginHost();'
           f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);'
+          'LobbySetModeSetting("challenge_time",0);'
           'LobbySetModeSetting("challenge_performance",1);'
           'LobbySetModeSetting("challenge_performance_rate",2);', "menu")
     guest.bridge.call("connect", ip="127.0.0.1:28571")
@@ -149,6 +150,18 @@ def enemy_armor_integrity(ctx):
         quiet()
 
     def settled(label):
+        # Physical pieces are issued two at a time. Host and guest can agree on
+        # a partial outfit while queued gear is waiting for a creation tick.
+        sample = host.bridge.status()["online"]["challenge"]["enemy_difficulty"]
+        assert sample["armor"] and not any(sample[k] for k in ("stats", "ai", "weapons")), sample
+        credits = round(10 * sample["pressure"])
+        options = (1 << 0) | (1 << 1) | (1 << 3)  # endurance, power and protection
+        host.bridge.call("level_messages", prefix="expected_guard_count ")
+        _code(host, ''.join('level.SendMessage("expected_guard_count "+'
+                            f'((Online_BuyEnemyUpgrades({credits},{options},{i})>>12)&15));' for i in bare_ids))
+        counts = host.bridge.call("level_messages", prefix="expected_guard_count ")["messages"]
+        assert len(counts) == len(bare_ids), counts
+        expected = dict(zip(bare_ids, [int(message.split()[-1]) for message in counts]))
         previous = None
         stable_since = time.monotonic()
         deadline = time.monotonic() + 45
@@ -159,6 +172,7 @@ def enemy_armor_integrity(ctx):
                 stable_since = time.monotonic()
             if (time.monotonic() - stable_since > 1.6
                     and any(current[common_id] for common_id in bare_ids)
+                    and all(len(current[i]) == n for i, n in expected.items())
                     and current == profiles(tracked_ids, guest)):
                 return current
             time.sleep(.15)
@@ -168,6 +182,7 @@ def enemy_armor_integrity(ctx):
             diagnostic[peer.name] = {
                 "status": peer.bridge.status(),
                 "profiles": profiles(tracked_ids, peer),
+                "expected": expected,
                 "actors": [character for character in snapshot["characters"]
                            if character["common_id"] in tracked_ids],
             }

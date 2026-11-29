@@ -71,6 +71,15 @@ void Ensure() {
             if (bone == true || flesh == true) owned["damage"] = true;
             migrated = true;
         }
+        if (!parsed.isMember("primary") && !parsed["profiles"].empty()) {
+            std::string oldest;
+            for (const auto& profile : parsed["profiles"]) {
+                std::string id = profile["id"].asString();
+                if (oldest.empty() || id < oldest) oldest = id;
+            }
+            parsed["primary"] = oldest;
+            migrated = true;
+        }
         archive.swap(parsed);
         if (migrated) Commit(archive);
     } else {
@@ -462,6 +471,7 @@ bool Edit(const std::string& action, const std::string& name, const std::string&
     if (action == "create") {
         if (rows.isMember(name)) return false;
         MakeRecord(rows[name]);
+        if (rows.size() == 1) next["primary"] = rows[name]["id"];
     } else {
         if (!rows.isMember(name)) return false;
         if (action == "delete") {
@@ -511,6 +521,7 @@ void SyncRoster() {
             seats.erase(entry.first);
             continue;
         }
+        if (!seats.count(entry.first) && Net()->IsLobbyHost(entry.first)) UsePrimary(entry.first);
         auto& seat = seats[entry.first];
         const auto name = NameById(seat.profile);
         if (!name.empty()) {

@@ -229,9 +229,10 @@ void Keyboard::addKeyCodeBufferItem(SDL_Keysym which_key) {
 }
 
 // Handle key presses
-void Keyboard::handleKeyDown(SDL_Keysym the_key) {
+void Keyboard::handleKeyDown(SDL_Keysym the_key, bool menu_press) {
     KeyStatus &key = keys[the_key.scancode];
     if (!key.down) {
+        key.menu_press = menu_press;
         key.down = true;
         key.pressed = true;
     }
@@ -278,7 +279,7 @@ bool Keyboard::isKeycodeDown(SDL_Keycode which_key, const uint32_t kimf) const {
                 KeyStatusMap::const_iterator iter = keys.find(sc);
                 if (iter != keys.end()) {
                     const KeyStatus &key = iter->second;
-                    return key.down;
+                    return key.down && !(kimf == KIMF_PLAYING && key.menu_press);
                 } else {
                     return false;
                 }
@@ -292,7 +293,7 @@ bool Keyboard::isScancodeDown(SDL_Scancode which_key, const uint32_t kimf) const
     KeyStatusMap::const_iterator iter = keys.find(which_key);
     if (iter != keys.end()) {
         const KeyStatus &key = iter->second;
-        return key.down;
+        return key.down && !(kimf == KIMF_PLAYING && key.menu_press);
     } else {
         return false;
     }
@@ -349,7 +350,7 @@ bool Keyboard::wasKeycodePressed(SDL_Keycode the_key, const uint32_t kimf) const
         KeyStatusMap::const_iterator iter = keys.find(sc);
         if (iter != keys.end()) {
             const KeyStatus &key = iter->second;
-            return key.pressed;
+            return key.pressed && !(kimf == KIMF_PLAYING && key.menu_press);
         } else {
             return false;
         }
@@ -364,7 +365,7 @@ bool Keyboard::wasScancodePressed(SDL_Scancode the_key, const uint32_t kimf) con
         KeyStatusMap::const_iterator iter = keys.find(the_key);
         if (iter != keys.end()) {
             const KeyStatus &key = iter->second;
-            return key.pressed;
+            return key.pressed && !(kimf == KIMF_PLAYING && key.menu_press);
         } else {
             return false;
         }

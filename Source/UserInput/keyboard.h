@@ -52,6 +52,7 @@ const int SDLK_ALT = 1003;
 struct KeyStatus {
     bool down;
     bool pressed;
+    bool menu_press = false;
     KeyStatus() : down(false),
                   pressed(false) {}
 };
@@ -101,7 +102,7 @@ class Keyboard {
     void addKeyCodeBufferItem(SDL_Keysym which_key);
     void Update(float timestep);
 
-    void handleKeyDown(SDL_Keysym the_key);
+    void handleKeyDown(SDL_Keysym the_key, bool menu_press = false);
     void handleKeyDownFirst(SDL_Keysym the_key);
     void handleKeyUp(SDL_Keysym the_key);
 

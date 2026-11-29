@@ -4,14 +4,6 @@ bool overhaul = false;
 bool dynamic_aggression = false;
 float next_scan = 0.0f;
 
-float TacticsBoost(int avatar = -1) {
-    float pressure;
-    int rate, humans;
-    if (!Online_GetEnemyDifficultySample(pressure, rate, humans, avatar)) return 0.0f;
-    float load = max(0.0f, pressure) + 0.10f * float(max(0, humans - 1));
-    return (load / (1.0f + load)) * (0.25f * float(rate));
-}
-
 void Init(string level_name) {
     overhaul = ModOnlineAdapterActive("crxhvrd-overhaul");
     dynamic_aggression = ModOnlineAdapterActive("com-dynamicai");
@@ -24,8 +16,8 @@ void Init(string level_name) {
 // Smarter Deaths rolls its own random duration between two bounds at KO.
 // Its separate WakeupTime pin takes precedence and stays map-authored.
 bool AdaptLevelHookFloat(int id, const string &in key, float &out value) {
-    float boost = TacticsBoost(id);
-    if (boost <= 0.0f || !Online_IsDifficultyEnemy(id)) return false;
+    float boost = Online_EnemyTacticsBoost(id);
+    if (boost <= 0.0f) return false;
     ScriptParams@ source = ReadObjectFromID(id).GetScriptParams();
     if (source.HasParam("MinKoTime") && source.HasParam("MaxKoTime")) {
         value = source.GetFloat(key);
@@ -77,16 +69,16 @@ class Fighter {
 }
 dictionary fighters;
 
-void ScanFighters(float group_boost, bool survival) {
+void ScanFighters() {
     dictionary present;
     for (int i = 0; i < GetNumCharacters(); ++i) {
         MovementObject@ actor = ReadCharacter(i);
         int id = actor.GetID();
-        float boost = survival ? TacticsBoost(id) : group_boost;
+        float boost = Online_EnemyTacticsBoost(id);
         string key = "" + id;
         Fighter@ state;
         fighters.get(key, @state);
-        if (boost <= 0.0f || !Online_IsDifficultyEnemy(id)) {
+        if (boost <= 0.0f) {
             if (state !is null && state.overhaul_applied) ApplyOverhaul(actor, 0.0f);
             continue;
         }
@@ -114,7 +106,5 @@ void ScanFighters(float group_boost, bool survival) {
 void Update(int is_paused) {
     if (is_paused != 0 || (!overhaul && !dynamic_aggression) || the_time < next_scan) return;
     next_scan = the_time + 0.2f;
-    float boost = TacticsBoost();
-    bool survival = LobbyGetMode() == "survival";
-    if (survival || boost > 0.0f || !fighters.isEmpty()) ScanFighters(boost, survival);
+    ScanFighters();
 }

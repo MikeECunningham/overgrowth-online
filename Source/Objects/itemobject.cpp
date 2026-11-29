@@ -290,6 +290,7 @@ ItemObject::ItemObject() : thrown_(kSafe),
                            blood_surface_getter_(this),
                            blood_surface_(&blood_surface_getter_),
                            abstract_bullet_object_(NULL) {
+    created_on_the_fly = true;
     permission_flags &= ~Object::CAN_SCALE;
 
     batch_.gl_state.depth_test = true;
@@ -1075,6 +1076,8 @@ void ItemObject::SetHolderID(int char_id) {
     if (online->IsHosting() && online->IsSurvivalMode() && item_ref_.valid() && item_ref_->GetItemType() == _weapon) {
         // Initial map equipment can be attached before lobby seats are bound.
         // Remember the previous carrier too when an enemy picks it up.
+        if (char_id >= 0 && GetScriptParams()->HasParam("Survival Ground Battery"))
+            GetScriptParams()->ASRemove("Survival Ground Battery");
         PlayerState seat;
         if ((online->TryGetPlayerState(seat, char_id) && !seat.is_bot) ||
             (last_held_char_id_ >= 0 && online->TryGetPlayerState(seat, last_held_char_id_) && !seat.is_bot)) {

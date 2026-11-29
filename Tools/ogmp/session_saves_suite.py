@@ -6,8 +6,96 @@ import time
 from pathlib import Path
 
 from .campaign_scaling_suite import RENDER_KEYS
+from .mode_settings_suite import _probe as menu_probe
 from .newcampaign_local_suite import CAMPAIGN, FIRST, _code, _join_pad, _probe, _ready, _skip
 from .scenarios import script_errors
+
+
+def versus_inventory(ctx):
+    from .mode_settings_suite import _code as execute, _probe as probe
+    mode = "com-wolfire-versus"
+    level = "Data/Levels/wolfire_versus/22_grass_beach.xml"
+    host = ctx.instance("versus_save_host", width=960, height=640, keys={**RENDER_KEYS, "mp_port":"29898"})
+    guest = ctx.instance("versus_save_guest", keys={**RENDER_KEYS, "mp_port":"29899"})
+    peers = (host, guest)
+    def wait(fn, message):
+        return host.bridge.wait(fn, 35, what=message)
+    def roster(peer):
+        return peer.bridge.status()["online"]["players"]
+    def gear(peer):
+        world = peer.bridge.call("state")
+        paths = {i["id"]:i["file"] for i in world["items"]}
+        chars = {c["id"]:c for c in world["characters"]}
+        return {p["id"]:[paths.get(i) for i in chars[p["avatar_id"]]["weapon_slots"][:4]]
+                for p in roster(peer) if p["avatar_id"] in chars}
+
+    execute(host, "LobbyBeginHost();LobbyAddBot();")
+    guest.bridge.call("connect", ip="127.0.0.1:29898")
+    wait(lambda: len(roster(host)) == 3, "host, guest and bot seats")
+    select = f'LobbySetSelection("{mode}","{mode}","{level}",false);'
+    execute(host, select)
+    assert all(probe(peer,"LobbyGetSaveSlot()") == "-1" for peer in peers)
+    execute(host, "LobbyStart();")
+    for peer in peers:
+        _ready(peer, level.split("Data/Levels/")[1])
+    wait(lambda: len(gear(host)) == 3, "all saved seats have bodies")
+    people = roster(host)
+    owner = next(p for p in people if p["host"])
+    bot = next(p for p in people if p["bot"])
+    visitor = next(p for p in people if not p["host"] and not p["bot"])
+    for peer in peers:
+        execute(peer, 'for(int i=0;i<GetNumCharacters();++i)ReadCharacter(i).static_char=true;', "level")
+    map_blade = "Data/Items/DogWeapons/DogBroadSword.xml"
+    items = [(owner, map_blade, "_at_grip", "false"),
+             (owner, "Data/Items/rabbit_weapons/rabbit_knife.xml", "_at_sheathe", "true"),
+             (bot, "Data/Items/staffbasic.xml", "_at_grip", "false"),
+             (visitor, "Data/Items/flint_knife.xml", "_at_grip", "false")]
+    for player, path, slot, mirror in items:
+        who = player["avatar_id"]
+        item = "15" if path == map_blade else f'CreateObject("{path}",true)'
+        execute(host, f'int w={item};ReadObjectFromID({who}).AttachItem(ReadObjectFromID(w),{slot},{mirror});', "level")
+    try:
+        wait(lambda: all(path in gear(peer).get(p["id"],[]) for p,path,_,_ in items for peer in peers),
+             "all physical weapons on their owners")
+    except Exception as exc:
+        raise AssertionError([gear(peer) for peer in peers]) from exc
+    saved = gear(host)
+    card = Path(host.writedir, "Data/SessionSaves/slot2.json")
+    assert probe(host, "SessionSave(2)", "level") == "true"
+    wait(card.exists, "Versus inventory card written")
+    actors = json.loads(card.read_text())["world"]["actors"]
+    for seat, slots in saved.items():
+        assert [w["path"] if w else None for w in actors[f"seat{seat}"]["inventory"]] == slots
+    assert next(w for w in actors[f'seat{owner["id"]}']["inventory"] if w and w["path"] == map_blade)["map_item"] == 15
+    assert probe(host, "SessionLoad(2)", "level") == "true"
+    wait(lambda: all(p.bridge.status()["online"]["lobby_waiting"] and not p.bridge.status()["level_loaded"] for p in peers), "loaded lobby")
+    wait(lambda: all(probe(p, "LobbyGetSaveSlot()") == "2" for p in peers), "manual slot visible on both peers")
+    try:
+        wait(lambda: probe(host, "LobbySelectedMode() >= 0 && !show_mode_cards") == "true", "saved Versus mode selected")
+    except Exception as exc:
+        raise AssertionError(probe(host, 'LobbyGetMode()+" selected="+LobbySelectedMode()+" mode cards="+show_mode_cards')) from exc
+    ctx.shot(host, "continue_slot_two")
+    execute(host, 'LobbySetSelection("freeplay","","@random:",false);')
+    wait(lambda: all(probe(p, "LobbyGetSaveSlot()") == "-1" for p in peers), "new selection is a new game")
+    execute(host, select)
+    wait(lambda: all(probe(p, "LobbyGetSaveSlot()") == "2" for p in peers), "original map resumes the card")
+    execute(host, "LobbyStart();")
+    for peer in peers:
+        _ready(peer, level.split("Data/Levels/")[1])
+    try:
+        wait(lambda: all(gear(p) == saved for p in peers), "hands and belts restored by seat on host and guest")
+    except Exception as exc:
+        raise AssertionError({"saved":saved, "host":gear(host), "guest":gear(guest)}) from exc
+    # Exercise the delayed campaign arming pass even on a paused Versus deployment.
+    assert probe(host, "int(coop_saved_inventory.length())", "level") == "3"
+    execute(host, "coop_level_start=the_time-kCoopStartRead-1;CoopStoryUpdate();"
+            "for(uint i=0;i<coop_seen_times.length();++i)coop_seen_times[i]=the_time-kCoopArmDelay-1;"
+            "CoopStoryUpdate();", "level")
+    time.sleep(.5)
+    assert all(gear(p) == saved for p in peers)
+    assert all(sum(i["file"] == map_blade for i in p.bridge.call("state")["items"]) == 2 for p in peers)
+    assert all(not script_errors(p) for p in peers)
+    return {"passed": True, "metrics":{"seats":len(saved),"weapons":len(items)}, "notes":[]}
 
 
 def session_saves(ctx):
@@ -113,6 +201,7 @@ def session_saves(ctx):
     )
     wait(cold, lambda: any(w["name"] == "##lobby_sections" for w in cold.bridge.call("ui_state")["windows"]),
          "restored narrow lobby has loaded")
+    assert menu_probe(cold, "LobbyGetSaveSlot()") == "0"
     menu(cold, "small_panel=2;focus_lobby_form=true;")
     wait(cold, lambda: any(w["name"] == "Mode settings" for w in cold.bridge.call("ui_state")["windows"]),
          "restored campaign immediately exposes its mode settings")
@@ -286,7 +375,6 @@ def session_saves_solo(ctx):
     assert json.loads(_probe(solo, 'SessionGetModData("session-rules")')) == {"stage": 2}
     solo.bridge.call("load_level", path="back_to_main_menu")
     solo.bridge.wait(lambda: not solo.bridge.status()["level_loaded"], 25, what="leave the run")
-    from .mode_settings_suite import _probe as menu_probe
     assert menu_probe(solo, 'SessionGetModData("session-rules")') == "{}"
     assert not script_errors(solo), script_errors(solo)
     return {

@@ -235,6 +235,20 @@ static void MigrateLegacySave(Json::Value& save) {
 
 void MigrateSave(Json::Value& save) {
     if (save["version"] == 1) MigrateLegacySave(save);
+    auto& mode_options = save["rules"]["mode_settings"];
+    if ((save["mode"] == "team_deathmatch" || save["mode"] == "deathmatch") && (mode_options.isObject() || mode_options.isNull()) &&
+        (mode_options["deathmatch"].isObject() || mode_options["deathmatch"].isNull())) {
+        if (save["mode"] == "team_deathmatch") {
+            if (mode_options["team_deathmatch"].isObject()) mode_options["deathmatch"] = mode_options["team_deathmatch"];
+            mode_options.removeMember("team_deathmatch");
+            save["rules"]["force_teams"] = true;
+            save["mode"] = "deathmatch";
+            mode_options["deathmatch"]["og-online-deathmatch.ffa"] = 0;
+        } else if (!mode_options["deathmatch"].isMember("og-online-deathmatch.ffa")) {
+            // Older cards used the bare mode ID exclusively for free-for-all.
+            mode_options["deathmatch"]["og-online-deathmatch.ffa"] = 1;
+        }
+    }
     const char* id = "og-online-progression";
     auto& mods = save["session_mods"];
     if (!mods.isObject() || !mods.isMember(id) || !mods[id].isObject()) return;

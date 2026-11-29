@@ -59,6 +59,7 @@
 #include <Asset/Asset/actorfile.h>
 
 #include <Online/online.h>
+#include <Online/friendly_progression.h>
 #include <Online/online_utility.h>
 #include <Online/Message/set_object_enabled_message.h>
 #include <Online/online_datastructures.h>
@@ -612,7 +613,12 @@ static bool HasOngoingInjury(MovementObject& character) {
 
 MovementObject::HealthRestoreState MovementObject::GetHealthRestoreState() {
     if (!enabled_ || !as_context || !NetworkVitalsSupported() || net_restore_pending ||
-        ASGetIntVar("knocked_out") != 0 || !HasFunction("void RecoverHealth()")) return {};
+        !HasFunction("void RecoverHealth()")) return {};
+    if (ASGetIntVar("knocked_out") != 0) {
+        auto* online = Online::Instance();
+        if (online->IsSurvivalMode() && online->ModeSetting("progression_shop_heal")) return {true, 1.f, true};
+        return {};
+    }
     const float health = std::min({1.0f, ASGetFloatVar("permanent_health"), ASGetFloatVar("temp_health"),
                                    ASGetFloatVar("blood_health"), ASGetFloatVar("block_health")});
     return {true, 1.0f - std::max(0.0f, health),
@@ -636,8 +642,10 @@ void MovementObject::RequestHealthRestore(bool phase, float fraction) {
                 net_restore_succeeded = as_context->CallScriptFunction("void RecoverPartialHealth(float)", &args);
             } else {
                 // Custom character scripts that expose the standard vitals.
+                const bool downed = ASGetIntVar("knocked_out") != 0;
+                if (downed) as_context->CallScriptFunction("void RecoverHealth()");
                 for (const char* key : {"permanent_health", "temp_health", "blood_health", "block_health"}) {
-                    const float health = ASGetFloatVar(key);
+                    const float health = downed ? 0.0f : ASGetFloatVar(key);
                     ASSetFloatVar(key, health + (1.0f - health) * fraction);
                 }
                 if (ASHasVar("blood_damage")) ASSetFloatVar("blood_damage", ASGetFloatVar("blood_damage") * (1.0f - fraction));
@@ -1322,6 +1330,13 @@ bool MovementObject::UpdateBeforePose(float timestep) {
         message_queue.pop();
     }
 
+    // Keep shop purchases and network messages working while the local AI
+    // holds its pose, including an attack or pickup already in progress.
+    if (!network_proxy && !controlled && angle_script_ready && FriendlyProgression::ShopOpen()) {
+        velocity = vec3(0.0f);
+        return false;
+    }
+
     std::list<VoiceQueue>::iterator iter;
     for (iter = voice_queue.begin(); iter != voice_queue.end();) {
         VoiceQueue& vq = (*iter);
@@ -1929,6 +1944,7 @@ void MovementObject::Reset() {
     // default. Keep it through ResetGlobals on hosts and network replicas.
     const bool keep_campaign_scale = HasFunction("void SetCampaignScaling(float, float, float, float)");
     const float campaign_base = ASHasVar("campaign_base_difficulty") ? ASGetFloatVar("campaign_base_difficulty") : -1.f;
+    const int campaign_regions = ASHasVar("campaign_armor_regions") ? ASGetIntVar("campaign_armor_regions") : 0;
     float campaign_scale[4] = {1, 1, 1, 0};
     const char* campaign_names[] = {"campaign_vitality_mult", "campaign_damage_mult", "campaign_armor_mult", "campaign_ai_bonus"};
     if (keep_campaign_scale) for (int i = 0; i < 4; ++i)
@@ -1936,6 +1952,7 @@ void MovementObject::Reset() {
     // Lobby membership and the assigned human are match metadata too. A retry
     // must not give a quiet companion an autonomous brain tick before the
     // native escort assignment refreshes. Combat memory resets normally.
+    const float bot_difficulty = ASHasVar("lobby_bot_difficulty") ? ASGetFloatVar("lobby_bot_difficulty") : -1.f;
     const bool keep_lobby_escort = ASHasVar("lobby_escort_bot") && ASGetBoolVar("lobby_escort_bot");
     const int lobby_escort_player = keep_lobby_escort && ASHasVar("lobby_escort_player_id") ?
         ASGetIntVar("lobby_escort_player_id") : -1;
@@ -1948,6 +1965,7 @@ void MovementObject::Reset() {
     velocity = vec3(0.0f);
     no_grab = 0;
     as_context->ResetGlobals();
+    if (bot_difficulty >= 0.f) ASSetFloatVar("lobby_bot_difficulty", bot_difficulty);
     if (keep_lobby_escort && ASHasVar("lobby_escort_bot")) {
         ASSetBoolVar("lobby_escort_bot", true);
         if (ASHasVar("lobby_escort_player_id")) ASSetIntVar("lobby_escort_player_id", lobby_escort_player);
@@ -1956,6 +1974,7 @@ void MovementObject::Reset() {
     as_context->CallScriptFunction(as_funcs.post_reset);
     if (keep_campaign_scale) {
         if (ASHasVar("campaign_base_difficulty")) ASSetFloatVar("campaign_base_difficulty", campaign_base);
+        if (ASHasVar("campaign_armor_regions")) ASSetIntVar("campaign_armor_regions", campaign_regions);
         ASArglist scaling_args;
         for (float factor : campaign_scale) scaling_args.Add(factor);
         as_context->CallScriptFunction("void SetCampaignScaling(float, float, float, float)", &scaling_args);
@@ -4806,6 +4825,9 @@ void MovementObject::RegisterMPCallbacks() const {
 }
 
 void MovementObject::Collided(const vec3& pos, float impulse, const CollideInfo& collide_info, BulletObject* object) {
+    // Bullet still settles ragdolls during shopping. A suspended bot must
+    // not take a landing hit through this callback just after being healed.
+    if (!controlled && FriendlyProgression::ShopOpen()) return;
     as_context->CallScriptFunction(as_funcs.contact);
     if (!collide_info.true_impact) {
         return;
@@ -5110,6 +5132,7 @@ void MovementObject::SetRotationFromEditorTransform() {
 }
 
 void MovementObject::CollideWith(MovementObject* other) {
+    if (FriendlyProgression::ShopOpen()) return;
     ASArglist args;
     args.AddAddress(other);
     as_context->CallScriptFunction(as_funcs.handle_collisions_btc, &args);
@@ -5371,7 +5394,9 @@ void MovementObject::ChildLost(Object* obj) {
                 rigged_object_->children.erase(rigged_object_->children.begin() + i);
                 // Applying a host armor replacement on a replica also calls ChildLost.
                 // Sending it back can detach a newer piece after the host reuses the old ID.
-                if (online->IsActive() && !(online->IsClient() && obj->GetScriptParams()->HasParam("Progression Armor Region"))) {
+                const bool generated_armor = obj->GetScriptParams()->HasParam("Progression Armor Region") ||
+                                             obj->GetScriptParams()->HasParam("Campaign Armor Region");
+                if (online->IsActive() && !(online->IsClient() && generated_armor)) {
                     online->Send<OnlineMessages::AttachToMessage>(GetID(), obj->GetID(), 0, false, false);
                 }
 

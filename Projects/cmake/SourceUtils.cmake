@@ -1,5 +1,5 @@
 macro(target_add_grouped_source target folder)
-    file(GLOB GROUPED_SRCS RELATIVE ${CMAKE_SOURCE_DIR}
+    file(GLOB GROUPED_SRCS RELATIVE ${CMAKE_SOURCE_DIR} CONFIGURE_DEPENDS
         ${SRCDIR}/${folder}/*.cpp
         ${SRCDIR}/${folder}/*.h
         ${SRCDIR}/${folder}/*.hpp

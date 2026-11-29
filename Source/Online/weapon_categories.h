@@ -14,6 +14,8 @@ struct Category {
     std::string id, label, price_family;
     int rarity = 0;
     bool offhand = false;
+    int grip_hands = 1;
+    bool can_sheathe = false;
     std::vector<Skin> skins;  // mundane first, then roll order
 };
 

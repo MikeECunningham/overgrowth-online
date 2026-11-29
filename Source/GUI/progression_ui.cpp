@@ -56,8 +56,8 @@ int arena_announcement_frame = -1;
 
 constexpr float stats_width = 174.0f;
 constexpr float stats_line_height = 22.0f;
-// Name, seven combat stats, optional Luck and two armor lines.
-constexpr float full_stats_height = 11 * stats_line_height + 25.0f;
+// Reserve room for armor effects and regional coverage lines.
+constexpr float full_stats_height = 19 * stats_line_height + 25.0f;
 
 float gameplay_scale(const Box& area) {
     const float scale = std::max(0.55f, std::min({1.16f, area.w / 420.0f, area.h / 480.0f}));
@@ -76,9 +76,19 @@ Box gameplay_wallet(const Box& area, float scale) {
     return {area.x + area.w - width - 12 * scale, area.y + area.h - 46 * scale, width, 34 * scale};
 }
 
-Box gameplay_stats(const Box& area, float scale, bool has_luck = true) {
+int stats_rows(const Json::Value& stats) {
+    int rows = 9 + int(stats.isMember("luck_rank"));
+    if (stats["armor_mode"].asInt() == 2) return rows + 5;
+    if (stats["armor_whole_body"].asBool()) return rows + 5;
+    const int mask = stats["armor_regions"].asInt();
+    if (!mask) return rows + 1;
+    for (int group : {7, 24, 96, 384}) rows += (mask & group) != 0;
+    return rows + 5;
+}
+
+Box gameplay_stats(const Box& area, float scale, int rows = 19) {
     const float margin = 12.0f * scale;
-    const float height = (has_luck ? full_stats_height : full_stats_height - stats_line_height) * scale;
+    const float height = (rows * stats_line_height + 25.f) * scale;
     return {area.x + margin, area.y + (area.h - height) * 0.5f, stats_width * scale, height};
 }
 
@@ -156,7 +166,7 @@ struct Seat {
     int old_dx = 0, old_dy = 0;
     bool stick_latched = false;
     double next_move = 0;
-    bool accept_down = false, back_down = false, heal_down = false, ready_down = false;
+    bool accept_down = false, back_down = false, heal_down = false, ready_down = false, sell_floor_down = false;
     unsigned reward_generation = 0;
     uint16_t next_reward_key = 0, next_shop_key = 0;
     uint32_t next_reward_pad = 0;
@@ -301,6 +311,17 @@ void balance(ImDrawList* draw, const Wallet& wallet, Box box, double now, float 
         draw->AddRectFilled({x,y}, {x+w*float(fill),y+h}, color);
     }
 }
+void draw_tier_bar(ImDrawList* draw, Box track, int owned, int total, ImU32 accent) {
+    draw->AddRectFilled(track.min(), track.max(), IM_COL32(100, 93, 84, 255));
+    const float step = track.w / total;
+    if (owned > 0) draw->AddRectFilled(track.min(), {track.x + owned * step, track.y + track.h}, accent);
+    if (step >= 5.f) {
+        for (int i = 1; i < total; ++i) {
+            const float x = track.x + i * step;
+            draw->AddLine({x, track.y}, {x, track.y + track.h}, ink);
+        }
+    }
+}
 std::string number(double value, int precision = 2) {
     std::ostringstream text;
     text << std::fixed << std::setprecision(precision) << value;
@@ -309,7 +330,8 @@ std::string number(double value, int precision = 2) {
 void stats_column(ImDrawList* draw, Box box, const Json::Value& stats, float scale, bool armor_details = true) {
     draw->AddRectFilled(box.min(), box.max(), ink, 3*scale);
     draw->AddLine(box.min(), {box.x+box.w,box.y}, gold, std::max(1.f,scale));
-    const float pad = 8*scale, size = std::max(10.f,15*scale), line = stats_line_height*scale;
+    scale = std::min(scale, box.h / (stats_rows(stats)*stats_line_height + 25.f));
+    const float pad = 8*scale, size = 15*scale, line = stats_line_height*scale;
     float y = box.y+pad;
     label(draw,{box.x+pad,y,box.w-2*pad,line},stats["name"].asString(),18*scale,ivory,true);
     y += line+4*scale;
@@ -329,16 +351,41 @@ void stats_column(ImDrawList* draw, Box box, const Json::Value& stats, float sca
     row("Passive stealth", number((1-stats["passive_range"].asDouble())*100)+"%");
     row("Active stealth", number((1-stats["active_range"].asDouble())*100)+"%");
     if (stats.isMember("luck_rank")) {
-        row("Luck", std::to_string(stats["luck_rank"].asInt()) + " (" + number(stats["reward_chance"].asDouble()*100,1) + "%)");
+        const bool shared = stats.isMember("shared_reward_chance");
+        const double chance = stats[shared ? "shared_reward_chance" : "reward_chance"].asDouble();
+        row("Luck", std::to_string(stats["luck_rank"].asInt()) + " (" + number(chance * 100, 1) + (shared ? "% party)" : "%)"));
     }
     y += 5*scale;
     const auto& armor = stats["armor"];
     int covered = 0;
     for (const auto& tier : armor) covered += tier.asInt() > 0;
-    if (stats["armor_mode"].asInt() == 2)
-        row("Armor reduction", number(stats["armor_reduction"].asDouble()*100,0)+"%",gold);
-    else row("Armor", stats["armor_mode"].asInt() == 0 && stats["armor_rating"].asDouble() > 0 ?
-                      "Whole body" : std::to_string(covered)+" / 9",gold);
+    const int mode = stats["armor_mode"].asInt();
+    const bool whole = stats["armor_whole_body"].asBool();
+    const int mask = stats["armor_regions"].asInt();
+    row("Armor", mode == 2 ? "Weighted" : mode == 1 ? "Localized" : "Legacy",gold);
+    if (mode == 2) {
+        row("Armor rating", number(stats["armor_rating"].asDouble(),4));
+        const auto reduction = number(stats["armor_reduction"].asDouble()*100,2)+"%";
+        row("Blunt hits", "-"+reduction,gold);
+        row("Blood loss", "-"+reduction,gold);
+        row("Coverage",stats["armor_rating"].asDouble() > 0 ? "Whole body" : "None");
+    } else if (whole || mask) {
+        row("Coverage", whole ? "Whole body" : "Listed areas");
+        if (!whole) {
+            std::string vital;
+            for (const auto& part : {std::pair<int,const char*>{1,"Chest"},{2,"Back"},{4,"Head"}})
+                if (mask & part.first) vital += (vital.empty() ? "" : ", ") + std::string(part.second);
+            if (!vital.empty()) row("Vitals",vital);
+            auto side = [&](const char* name,int left,int right) {
+                if (mask & (left|right)) row(name, (mask & left) && (mask & right) ? "Both" : mask & left ? "Left" : "Right");
+            };
+            side("Forearms",8,16); side("Shoulders",32,64); side("Thighs",128,256);
+        }
+        row("Knife cuts","Half damage");
+        row("Other cuts","0.30 base");
+        row("Thrown blades","Deflects");
+        row("Unarmed block","Possible");
+    } else row("Protection","None");
     if (armor_details && box.y+box.h-y >= 9*line) {
         static const char* names[] = {"Chest","Back","Head","L forearm","R forearm","L shoulder","R shoulder","L thigh","R thigh"};
         for (unsigned region = 0; region < 9; ++region) {
@@ -347,7 +394,7 @@ void stats_column(ImDrawList* draw, Box box, const Json::Value& stats, float sca
                 "Dog armor" : material ? ArmorProtection::MaterialName(material) : "None",
                 material ? tiers[std::min(4,material)].accent : muted);
         }
-    } else row("Covered slots", std::to_string(covered)+" / 9");
+    } else if (mode == 2) row("Armored slots", std::to_string(covered)+" / 9");
 }
 float input_depth(const PlayerInput* input, const char* key) {
     if (!input || !input->enabled || input->remote_controlled) return 0;
@@ -355,7 +402,7 @@ float input_depth(const PlayerInput* input, const char* key) {
     return it != input->key_down.end() && it->second.count > 0 ? it->second.depth : 0.0f;
 }
 
-enum class Action { TargetMenu, Target, PageShop, PageLoadout, Buy, Heal, Equip, EquipRace, Sell, Ready, ForceFinish, Loop };
+enum class Action { TargetMenu, Target, PageShop, PageLoadout, Buy, Heal, Equip, EquipRace, Sell, SellFloor, Ready, ForceFinish, Loop };
 struct Button {
     std::string id, title, detail, badge;
     Action action;
@@ -366,6 +413,7 @@ struct Button {
     int armor_material = 0;
     unsigned column = 0;
     bool unaffordable = false;
+    int tier_owned = 0, tier_total = 0;
 };
 struct Panel {
     Box bounds, wallet, heading, note, stats;
@@ -425,24 +473,19 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
     const auto& targets = v["targets"];
     const std::string name = target_name(targets, seat.target, player.playername);
     const auto& cards = v["cards"];
-    const Json::Value* recovery = nullptr;
-    for (const auto& card : cards) if (card["id"].asString() == "restore_health") recovery = &card;
-    const float target_width = recovery ? (w-gap)*.36f : w;
-    p.buttons.push_back({"target", name + (targets.size() > 1 ? "   v" : ""), "", "", Action::TargetMenu,
-                         {x,y,target_width,recovery ? primary : line}, targets.size() > 1});
-    if (recovery) {
-        const auto& card = *recovery;
-        const double spend = card["cost"].asDouble();
-        const int quote = card.get("heal_quote", card["cost"]).asInt();
-        std::string text = (keyboard_owner ? std::string("Heal [H]   ") : std::string("Heal [L2]   ")) +
-                           std::to_string(quote) + " / " + std::to_string(card["full_cost"].asInt()) + " XP";
-        if (spend < quote)
-            text += "   Spend " + number(spend, spend == std::floor(spend) ? 0 : 2) + " XP";
-        p.buttons.push_back({"restore_health",text,card["description"].asString(),"",Action::Heal,
-                             {x+target_width+gap,y,w-target_width-gap,primary},card["available"].asBool()});
-        p.buttons.back().unaffordable = quote > 0 && !card["available"].asBool();
+    const bool healing = v.isMember("heal_all_price");
+    const bool choose = !v["shared"].asBool() && targets.size() > 1;
+    const float target_width = healing && choose ? (w-gap)*.5f : w;
+    if (choose)
+        p.buttons.push_back({"target", name+"   v", "", "", Action::TargetMenu,{x,y,target_width,primary}});
+    if (healing) {
+        const double price = v["heal_all_price"].asDouble();
+        const float offset = choose ? target_width+gap : 0;
+        p.buttons.push_back({"heal_all", "Heal All   "+number(price, price == std::floor(price) ? 0 : 2)+" XP",
+                             "Heal the most injured teammates first.", "", Action::Heal,
+                             {x+offset,y,w-offset,primary},price>0,false,player.player_id});
     }
-    y += (recovery ? primary : line)+gap;
+    if (choose || healing) y += primary+gap;
     p.columns = w >= 615*s && area.h >= 450 && !seat.dropdown;
     if (!p.columns && !seat.dropdown) {
         const int tabs = int(can_buy) + 1;
@@ -509,6 +552,15 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
                                      std::to_string(card["cost"].asInt())+" XP",Action::Buy,
                                      {list.x+col*(size+gap),first_row+r*(height+gap),size,height},card["available"].asBool(),true,UINT32_MAX,
                                      static_cast<unsigned>(std::max(0,std::min(4,card["rarity"].asInt()))), card["armor_material"].asInt()});
+                auto& button = p.buttons.back();
+                button.tier_owned = card["tier_owned"].asInt();
+                button.tier_total = card["tier_total"].asInt();
+                if (button.tier_total > 1)
+                    button.detail += "  " + std::to_string(button.tier_owned) + "/" + std::to_string(button.tier_total) + " have this upgrade.";
+                if (card.isMember("shop_target")) {
+                    p.buttons.back().target = card["shop_target"].asUInt();
+                    p.buttons.back().id += "@"+std::to_string(p.buttons.back().target);
+                }
                 ++index;
             }
             p.total[0] += ((index+columns-1)/columns)*(height+gap)+gap;
@@ -518,9 +570,9 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
             if (profile_unlocks && v["map_unlock_count"].asUInt() == 0) {
                 p.empty_upgrades = "No upgrades unlocked for this map.";
             } else {
-                p.empty_upgrades = recovery ? "Use Heal above for recovery. No other upgrades are available for this character."
+                p.empty_upgrades = healing ? "Healing is available in Equipment."
                                             : "No upgrades available for this character on this map.";
-                if (targets.size() > 1) p.empty_upgrades += " Select another character to check their upgrades.";
+                if (choose) p.empty_upgrades += " Select another character to check their upgrades.";
             }
             if (profile_unlocks) {
                 p.empty_upgrades += "\n\nEarn 1 token for 10 campaign clears, 10 Arena match wins, or 10 Survival batteries. "
@@ -543,31 +595,64 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
     }
     const unsigned c = p.columns && can_buy ? 1 : 0;
     if (p.columns || seat.page == Page::Loadout) {
-        for (const auto& item : v["inventory"]) {
-            std::string title = item["slot"].asString() + "   ";
-            title += item.get("label","Empty").asString();
-            if (item.isMember("price")) title += "    Sell " + std::to_string(item["price"].asInt()) + " XP";
-            row(c,Action::Sell,item.get("sell_key","empty_"+item["slot"].asString()).asString(),title,
-                can_buy && item.isMember("sell_key"),UINT32_MAX,
-                item.isMember("price") ? "Sell this carried item for its full shop price." : "");
+        if (v["can_sell_floor"].asBool()) {
+            const double price = v["floor_sale_price"].asDouble();
+            row(c,Action::SellFloor,"sell_floor","Sell floor trash   "+number(price,price == std::floor(price) ? 0 : 1)+" XP"+
+                (keyboard_owner ? "   [F]" : "   [Square / X]"),
+                v["floor_sale_count"].asInt() > 0,UINT32_MAX,
+                "Sell loose weapons across the map for 10% of their base price.");
         }
-        p.total[c] += gap;
-        const std::string equipped = v["main_category"].asString();
-        const bool edit = v["can_equip"].asBool();
-        for (const auto& race : v["races"]) {
-            const auto id = race["id"].asString();
-            const bool selected = id == v["equipped_race"].asString();
-            row(c,Action::EquipRace,"race_"+id, std::string(selected ? "(*)  " : "( )  ") + race["name"].asString(),
-                edit && !selected,UINT32_MAX,"Equip this race.");
+        for (const auto& member : v["equipment"]) {
+            const auto id = member["equip_target"].asUInt();
+            const bool edit = can_buy && member["can_equip"].asBool();
+            p.total[c] += gap;
+            row(c,Action::Target,"heading_"+std::to_string(id),member["name"].asString(),false);
+            if (member.isMember("heal_quote")) {
+                const float width = p.buttons.back().box.w;
+                const float name_width = width*.50f;
+                p.buttons.back().box.w = name_width;
+                p.total[c] -= line+gap;
+                const int quote = member["heal_quote"].asInt();
+                row(c,Action::Heal,"heal_member","Heal   "+std::to_string(quote)+" / "+
+                    std::to_string(member["heal_max"].asInt())+" XP",can_buy && quote>0 && member["heal_funds"].asDouble()>0,id);
+                p.buttons.back().box.x += name_width+gap;
+                p.buttons.back().box.w = width-name_width-gap;
+            }
+            const auto first = p.buttons.size();
+            for (const auto& item : member["inventory"]) {
+                std::string title = item["slot"].asString() + "   ";
+                title += item.get("label","Empty").asString();
+                if (item.isMember("price")) {
+                    const double price = item["price"].asDouble();
+                    title += "    Sell " + number(price, price == std::floor(price) ? 0 : 1) + " XP";
+                } else if (item["purchased"].asBool()) title += "   (purchased)";
+                row(c,Action::Sell,item.get("sell_key","empty_"+item["slot"].asString()).asString(),title,
+                    edit && item.isMember("sell_key"),UINT32_MAX,
+                    item.isMember("price") ? "Sell this carried item for 50% of its base price." : "");
+            }
+            p.total[c] += gap;
+            const std::string equipped = member["main_category"].asString();
+            for (const auto& race : member["races"]) {
+                const auto id = race["id"].asString();
+                const bool selected = id == member["equipped_race"].asString();
+                row(c,Action::EquipRace,"race_"+id, std::string(selected ? "(*)  " : "( )  ") + race["name"].asString(),
+                    edit && !selected,UINT32_MAX,"Equip this race.");
+            }
+            p.total[c] += gap;
+            row(c,Action::Equip,"equip_none",equipped.empty() ? "(*)  No main weapon" : "( )  No main weapon",edit);
+            for (const auto& weapon : WeaponCategories::Catalog()) {
+                if (!member[std::string("owned_")+weapon.id].asBool()) continue;
+                const bool selected = weapon.offhand ? member["offhand_category"].asString() == weapon.id : equipped == weapon.id;
+                const std::string mark = weapon.offhand ? (selected ? "[x]  " : "[ ]  ") : (selected ? "(*)  " : "( )  ");
+                row(c,Action::Equip,std::string("equip_")+weapon.id,mark+weapon.label,edit);
+            }
+            for (size_t n = first; n < p.buttons.size(); ++n) p.buttons[n].target = id;
         }
-        p.total[c] += gap;
-        row(c,Action::Equip,"equip_none",equipped.empty() ? "(*)  No main weapon" : "( )  No main weapon",edit);
-        for (const auto& weapon : WeaponCategories::Catalog()) {
-            if (!v[std::string("owned_")+weapon.id].asBool()) continue;
-            const bool selected = weapon.offhand ? v["offhand_category"].asString() == weapon.id : equipped == weapon.id;
-            const std::string mark = weapon.offhand ? (selected ? "[x]  " : "[ ]  ") : (selected ? "(*)  " : "( )  ");
-            row(c,Action::Equip,std::string("equip_")+weapon.id,mark+weapon.label,edit);
-        }
+        // Focus IDs are unique across repeated equipment controls.
+        for (auto& button : p.buttons)
+            if (button.target != UINT32_MAX && button.in_list && button.action != Action::Buy)
+                button.id += "@"+std::to_string(button.target);
+
     }
     return p;
 }
@@ -582,19 +667,22 @@ void dispatch(const Button& btn, Seat& s, uint32_t actor, const Json::Value& v, 
     }
     if (v["spectating"].asBool()) return;
     std::string action, key = btn.id;
-    uint32_t target = s.target;
+    uint32_t target = btn.target == UINT32_MAX ? (v["shared"].asBool() ? actor : s.target) : btn.target;
+    key = key.substr(0,key.find('@'));
     switch (btn.action) {
-        case Action::Buy: case Action::Heal: action = "buy"; break;
+        case Action::Buy: action = "buy"; break;
+        case Action::Heal: action = key == "heal_member" ? key : "buy"; break;
         case Action::Sell: action = "sell"; break;
-        case Action::Equip: action = "equip"; key = btn.id.substr(6); break;
-        case Action::EquipRace: action = "equip_race"; key = btn.id.substr(5); break;
+        case Action::SellFloor: action = "sell_floor"; target = actor; break;
+        case Action::Equip: action = "equip"; key = key.substr(6); break;
+        case Action::EquipRace: action = "equip_race"; key = key.substr(5); break;
         case Action::Ready: action = "ready"; key.clear(); break;
         case Action::ForceFinish: action = "force_finish"; key.clear(); break;
         case Action::Loop: action = "loop"; key = v["loop"].asBool() ? "no" : "yes"; break;
         default: return;
     }
     if (!FriendlyProgression::Act(actor,target,action,key)) {
-        s.notice = "This choice is no longer available.";
+        s.notice = btn.action == Action::SellFloor ? "No loose weapons to sell." : "This choice is no longer available.";
         s.notice_until = now+1.8;
     }
 }
@@ -622,7 +710,7 @@ SDL_Scancode shop_shortcut(Seat& seat, const Keyboard& keys, bool accepting) {
         const auto& key = keys.keycode_input_buffer[i];
         if (key.mod & (KMOD_CTRL | KMOD_SHIFT | KMOD_ALT | KMOD_GUI)) continue;
         const auto code = static_cast<SDL_Scancode>(key.scancode);
-        if (code == SDL_SCANCODE_H || code == SDL_SCANCODE_SPACE || code == SDL_SCANCODE_E) return code;
+        if (code == SDL_SCANCODE_H || code == SDL_SCANCODE_SPACE || code == SDL_SCANCODE_E || code == SDL_SCANCODE_F) return code;
     }
     return SDL_SCANCODE_UNKNOWN;
 }
@@ -693,15 +781,19 @@ void checkpoint_reward(ImDrawList* draw, const Box& viewport,
         }
         label(draw,{x+pad+arrow_w,y+(cell_h-19*scale)/2,key_w-arrow_w,20*scale},key,17*scale,tier.accent,true);
         const float text_x = x+key_w+pad, text_w = std::max(1.f,cell_w-key_w-2*pad);
+        const int total = card["tier_total"].asInt();
+        const float text_bottom = y + cell_h - (total > 1 ? 8*scale : 0);
+        if (total > 1) draw_tier_bar(draw, {text_x, text_bottom+2*scale, text_w, 4*scale},
+                                     card["tier_owned"].asInt(), total, tier.accent);
         const auto title = card["label"].asString();
         const float name_size = 16*scale;
         const float name_h = font(true)->CalcTextSizeA(name_size,10000,text_w,title.c_str()).y;
-        const float text_y = y+(details ? pad : std::max(0.f,(cell_h-name_h)/2));
-        label(draw,{text_x,text_y,text_w,cell_h-(text_y-y)},title,name_size,ivory,true,true);
+        const float text_y = y+(details ? pad : std::max(0.f,(text_bottom-y-name_h)/2));
+        label(draw,{text_x,text_y,text_w,text_bottom-text_y},title,name_size,ivory,true,true);
         if (details) {
             const float detail_y = text_y+name_h+2*scale;
             const auto detail = card["description"].asString();
-            const float available = y+cell_h-detail_y;
+            const float available = text_bottom-detail_y;
             if (font(false)->CalcTextSizeA(15*scale,10000,text_w,detail.c_str()).y <= available)
                 label(draw,{text_x,detail_y,text_w,available},detail,15*scale,muted,false,true);
         }
@@ -736,7 +828,7 @@ void navigate(const Panel& p, Seat& seat, int dx, int dy) {
     float best_cost = std::numeric_limits<float>::max();
     bool best_leaves_list = false;
     for (const auto& b : p.buttons) {
-        if (&b == current) continue;
+        if (&b == current || b.id.compare(0,8,"heading_") == 0) continue;
         Box r = screen_box(b,seat);
         // Treat the clipped list as a single region when entering from a tab
         // or footer. Once inside, allow movement through the entire list.
@@ -778,7 +870,7 @@ void shop(ImDrawList* draw, const PlayerState& player, const Json::Value& view, 
     const float s = p.scale;
     if (!selected(p,seat.focus)) {
         seat.focus = "ready";
-        for (const auto& b : p.buttons) if (b.in_list) { seat.focus = b.id; break; }
+        for (const auto& b : p.buttons) if (b.in_list && b.id.compare(0,8,"heading_") != 0) { seat.focus = b.id; break; }
     }
     const bool hover_mouse = mouse_owner && area.contains(io.MousePos);
     const Button* old_focus = selected(p,seat.focus);
@@ -817,7 +909,7 @@ void shop(ImDrawList* draw, const PlayerState& player, const Json::Value& view, 
         const float anchor = seat.scroll[focused_column] > previous_scroll ? active_list.y : active_list.y+active_list.h;
         float distance = std::numeric_limits<float>::max();
         for (const auto& b : p.buttons) {
-            if (!b.in_list || b.column != focused_column || !readable(b)) continue;
+            if (!b.in_list || b.id.compare(0,8,"heading_") == 0 || b.column != focused_column || !readable(b)) continue;
             Box r = screen_box(b,seat);
             float d = std::abs(r.y+r.h/2-anchor) + std::abs(r.x-old_focus->box.x)*2;
             if (d < distance) { distance = d; seat.focus = b.id; }
@@ -844,12 +936,15 @@ void shop(ImDrawList* draw, const PlayerState& player, const Json::Value& view, 
     const bool accept = input_depth(input,"menu_return") > 0.5f;
     const bool back = input_depth(input,"menu_cancel") > 0.5f;
     const auto& keys = Input::Instance()->getKeyboard();
-    const bool typing = mouse_owner && (IsWritingOnlineChat() || io.WantTextInput || keys.isScancodeDown(SDL_SCANCODE_RETURN,KIMF_ANY));
+    const bool typing = IsWritingOnlineChat() || io.WantTextInput || (mouse_owner && keys.isScancodeDown(SDL_SCANCODE_RETURN,KIMF_ANY));
     const auto shortcut = shop_shortcut(seat,keys,mouse_owner && !typing);
+    const bool sell_floor = input_depth(input,"menu_shop_sell_floor") > .5f;
+    const bool sell_pressed = !typing && (shortcut == SDL_SCANCODE_F || (sell_floor && !seat.sell_floor_down));
+    seat.sell_floor_down = sell_floor;
     const bool reserved = mouse_owner && (keys.isScancodeDown(SDL_SCANCODE_RETURN,KIMF_ANY) ||
                                           keys.isScancodeDown(SDL_SCANCODE_KP_ENTER,KIMF_ANY) ||
                                           keys.isScancodeDown(SDL_SCANCODE_SPACE,KIMF_ANY));
-    const bool accept_press = !typing && (shortcut == SDL_SCANCODE_E || (accept && !seat.accept_down && !reserved && shortcut == SDL_SCANCODE_UNKNOWN));
+    const bool accept_press = !typing && !sell_pressed && (shortcut == SDL_SCANCODE_E || (accept && !seat.accept_down && !reserved && shortcut == SDL_SCANCODE_UNKNOWN));
     if (back && !seat.back_down) {
         if (seat.dropdown) { seat.reset_list(); seat.focus = "target"; }
         else seat.focus = "ready";
@@ -916,6 +1011,12 @@ void shop(ImDrawList* draw, const PlayerState& player, const Json::Value& view, 
             for (float edge : {box.x, box.y, box.x+box.w, box.y+box.h}) audit["race_rects"][b.id].append(edge);
         const auto& list = p.list[b.column];
         if (b.in_list) draw->PushClipRect(list.min(),list.max(),true);
+        if (b.id.compare(0,8,"heading_") == 0) {
+            label(draw,box,b.title,17*s,ivory,true);
+            draw->AddLine({box.x,box.y+box.h-2*s},{box.x+box.w,box.y+box.h-2*s},gold,s);
+            draw->PopClipRect();
+            continue;
+        }
         bool hovered = hover_mouse && box.contains(io.MousePos) && (!b.in_list || list.contains(io.MousePos));
         if (hovered && (mouse_delta || clicked)) seat.focus = b.id;
         bool focused = seat.focus == b.id;
@@ -934,6 +1035,10 @@ void shop(ImDrawList* draw, const PlayerState& player, const Json::Value& view, 
         }
         draw->AddRectFilled(box.min(),box.max(),surface,3*s);
         draw->AddRect(box.min(),box.max(),border,3*s,0,focused ? 3*s : s);
+        if (b.tier_total > 1) {
+            draw_tier_bar(draw, {box.x+6*s, box.y+box.h-7*s, box.w-12*s, 4*s}, b.tier_owned, b.tier_total, tier.accent);
+            box.h -= 8*s;
+        }
         const ImU32 item_text = b.active ? ivory : IM_COL32(255,115,108,255);
         if (card && p.compact_cards) {
             const float edge = 5*s, icon = std::min(box.h-2*edge,box.w*.25f);
@@ -989,10 +1094,17 @@ void shop(ImDrawList* draw, const PlayerState& player, const Json::Value& view, 
     audit["stats_drawn"] = p.wallet.w > 0;
     const bool heal = input_depth(input,"menu_shop_heal") > .5f;
     const bool ready = input_depth(input,"menu_shop_ready") > .5f;
-    if (shortcut == SDL_SCANCODE_H || (heal && !seat.heal_down && !typing)) chosen = selected(p,"restore_health");
+    if (shortcut == SDL_SCANCODE_H || (heal && !seat.heal_down && !typing)) {
+        if (view["shared"].asBool()) chosen = selected(p,"heal_all");
+        else if (!view["spectating"].asBool())
+            FriendlyProgression::Act(player.player_id,player.player_id,"heal_member","");
+    }
     if (shortcut == SDL_SCANCODE_SPACE || (ready && !seat.ready_down && !typing)) chosen = selected(p,"ready");
     seat.heal_down = heal; seat.ready_down = ready;
-    if (chosen) dispatch(*chosen,seat,player.player_id,view,now);
+    if (sell_pressed && view["can_sell_floor"].asBool() && view["floor_sale_count"].asInt() > 0 &&
+        !view["spectating"].asBool()) {
+        FriendlyProgression::Act(player.player_id,player.player_id,"sell_floor","");
+    } else if (chosen) dispatch(*chosen,seat,player.player_id,view,now);
 }
 }
 void Clear() {
@@ -1101,12 +1213,12 @@ void Draw(Engine& engine) {
         present.insert(player.player_id);
         Seat& seat = seats[player.player_id];
         if (seat.target == UINT32_MAX) seat.target = player.player_id;
-        auto view = FriendlyProgression::View(player.player_id,seat.target);
+        auto view = FriendlyProgression::View(player.player_id,online->ModeSetting("progression_shared") ? player.player_id : seat.target);
         if (!view["enabled"].asBool()) continue;
         const bool spectator = online->IsClient() && FriendlyProgression::ShopOpen() &&
             view["shared"].asBool() && view["shop_enabled"].asBool() && !view["reward_pending"].asBool();
         if (spectator) {
-            view = FriendlyProgression::View(online->LobbyHostPlayerID(),seat.target);
+            view = FriendlyProgression::View(online->LobbyHostPlayerID(),online->LobbyHostPlayerID());
             view["spectating"] = true;
             view["can_force_finish"] = view["can_loop"] = view["reward_pending"] = false;
         }
@@ -1140,6 +1252,7 @@ void Draw(Engine& engine) {
             seat.accept_down = input_depth(input,"menu_return") > 0.5f;
             seat.heal_down = input_depth(input,"menu_shop_heal") > .5f;
             seat.ready_down = input_depth(input,"menu_shop_ready") > .5f;
+            seat.sell_floor_down = input_depth(input,"menu_shop_sell_floor") > .5f;
             seat.back_down = input_depth(input,"menu_cancel") > 0.5f;
         }
         seat.shopping = open;
@@ -1166,7 +1279,7 @@ void Draw(Engine& engine) {
             const float s = gameplay_scale(area);
             const Box wallet = gameplay_wallet(area,s);
             balance(draw,seat.wallet,wallet,now,s);
-            const Box stats = gameplay_stats(area, s, view["stats"].isMember("luck_rank"));
+            const Box stats = gameplay_stats(area, s, stats_rows(view["stats"]));
             if (config["show_stats_readout"].toBool()) stats_column(draw,stats,view["stats"],s,false);
             if (display_reward) checkpoint_reward(draw,area,player,seat,view,keyboard_owner,audit);
             for (float value : {stats.x, stats.y, stats.x+stats.w, stats.y+stats.h}) audit["stats_rect"].append(value);

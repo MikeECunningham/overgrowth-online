@@ -111,16 +111,37 @@ def survival_waves(ctx):
            'int cost=WaveBudget(number,wave,members); if(cost<=previous)++errors; previous=cost;'
            'array<Raider@> a=PlanWave(8901,number,wave,members,1), z=PlanWave(8901,number,wave,members,2);'
            'int spent=0; if(a.length()!=z.length() || a.length()>10)++errors;'
-           'for(uint j=0;j<a.length();++j){Raider@ r=a[j]; spent+=species_cost[r.kind];'
+           'for(uint j=0;j<a.length();++j){Raider@ r=a[j]; spent+=species_cost[r.kind]+(1<<j)-1;'
            'if(r.weapon>=0)spent+=weapon_cost[r.weapon];'
            'if(number<4 && (r.kind>2 || r.weapon>=0))++errors;'
            'if(z[j].kind!=r.kind || z[j].weapon!=r.weapon)++errors;}'
-           'if(spent!=cost)++errors;}}} level.SendMessage("test_budget " + errors);')
+           'if(spent>cost || (a.length()<10 && cost-spent>=int(1<<a.length())))++errors;}}} level.SendMessage("test_budget " + errors);')
     assert host.bridge.call("level_messages", prefix="test_budget ")["messages"] == ["test_budget 0"]
+    # The armament purchase and the budget charged for it must use the same
+    # one-, five- and nine-point thresholds in campaign and merged Survival.
+    script('int errors=0; for(int points=0;points<=12;++points){'
+           'int rank=points>=9?3:points>=5?2:points>=1?1:0; int plan=Online_BuyEnemyUpgrades(points,16,42);'
+           'if(plan!=(rank<<16) || Online_EnemyUpgradeCost(plan)!=(rank==3?9:rank==2?5:rank))++errors;}'
+           'level.SendMessage("armament_cost "+errors);')
+    assert host.bridge.call("level_messages", prefix="armament_cost ")["messages"] == ["armament_cost 0"]
+    script('for(int rank=2;rank<=3;++rank){bool found=false; int credits=rank==2?2:6;'
+           'for(int seed=0;seed<256 && !found;++seed){array<Raider@> wave=PlanWave(seed,4,1,1,1,credits,16);'
+           'found=wave.length()==1 && wave[0].kind==1 && wave[0].upgrades==(rank<<16);}'
+           'level.SendMessage("armament_offer "+rank+" "+found);}')
+    assert host.bridge.call("level_messages", prefix="armament_offer ")["messages"] == ["armament_offer 2 true", "armament_offer 3 true"]
     script('for(int seed=0;seed<24;++seed){array<Raider@> p=PlanWave(seed,2,1,1,1);'
            'level.SendMessage("test_draw " + p.length());}')
     sizes = set(host.bridge.call("level_messages", prefix="test_draw ")["messages"])
-    assert sizes == {"test_draw 1", "test_draw 2"}, sizes  # one rabbit or two rats for two points
+    assert sizes == {"test_draw 1"}, sizes  # Two rats cost three with the second-fighter surcharge.
+    # At equal total spend the director can choose another fighter or train one.
+    script('int failures=0; bool trained=false, pair=false; for(int seed=0;seed<100;++seed){'
+           'array<Raider@> a=PlanWave(seed,2,1,1,1,2,4); int spend=0;'
+           'for(uint j=0;j<a.length();++j){Raider@ r=a[j];'
+           'spend+=species_cost[r.kind]+(1<<j)-1+Online_EnemyUpgradeCost(r.upgrades);'
+           'if(r.weapon!=-1 || (r.upgrades & ~0xf00)!=0)++failures;}'
+           'if(spend!=4)++failures; if(a.length()==1 && a[0].upgrades!=0)trained=true;'
+           'if(a.length()==2)pair=true;}level.SendMessage("director_trade "+failures+" "+trained+" "+pair);')
+    assert host.bridge.call("level_messages", prefix="director_trade")["messages"] == ["director_trade 0 true true"]
     for number, waves in ((3, 2), (4, 3), (7, 3), (8, 4), (15, 4), (16, 5), (32, 6), (64, 7)):
         assert _probe(host, f"WavesForBattery({number})", "level", "level_specific") == str(waves)
     for number in (1, 10, 19, 20, 75):
@@ -146,13 +167,18 @@ def survival_waves(ctx):
     peers = (host, guest)
     for peer in peers:
         peer.bridge.call("level_messages", prefix=cue)
-    for row in enemies():
-        kill(host, row["id"])
+    opening_bodies = [row["id"] for row in enemies()]
+    for body in opening_bodies:
+        kill(host, body)
     for peer in peers:
         wait(lambda: peer.bridge.call("level_messages", prefix=cue)["messages"] == [cue],
              "battery win cue reaches each peer once")
     wait(lambda: all(state(peer).get("phase") == 4 for peer in peers), "win camera on host and guest")
     wait(lambda: state().get("phase") == 2, "first battery enters its break after the camera")
+    def opening_body_exists(body):
+        return _probe(host, f'MovementObjectExists({body}) && ReadObjectFromID({body}).GetScriptParams().HasParam("Survival Corpse Battery") && '
+                            f'ReadObjectFromID({body}).GetScriptParams().GetInt("Survival Corpse Battery")==1', "level") == "true"
+    assert all(opening_body_exists(body) for body in opening_bodies)
     hear_countdown()
     wait(lambda: state().get("battery") == 2 and state()["phase"] == 0, "second battery prepares")
     next_wave(1)
@@ -176,7 +202,7 @@ def survival_waves(ctx):
     counts = [len(w["remaining"]) for w in saved["waves"]]
     assert len(counts) == 2 and all(n >= 2 for n in counts) and saved["phase"] == 1, saved
     assert [score["peak_members"] for score in saved["scores"]] == [1, 1]
-    assert all(len(raider) == 4 for w in saved["waves"] for raider in w["remaining"]), saved
+    assert all(len(raider) == 5 for w in saved["waves"] for raider in w["remaining"]), saved
     team_one_count = sum(counts) // 2
 
     # An earlier release could already have two waves alive in its first battery.
@@ -198,17 +224,18 @@ def survival_waves(ctx):
         kill(host, row["id"])
     wait(lambda: state().get("phase") == 2, "battery clears only after surviving team clears its waves")
     assert state()["enemies"] == 0
+    wait(lambda: not any(opening_body_exists(body) for body in opening_bodies), "first battery corpses retire after the second")
     owner = next(p["id"] for p in _rows(host) if p["host"])
     assert _probe(host, f"LobbySetPlayerTeam({owner},2)", "level") == "true"
     time.sleep(1)
     assert state()["battery"] == 2 and state()["phase"] == 2, "reassigning the sole survivor ended the break"
     assert _probe(host, f"LobbySetPlayerTeam({owner},1)", "level") == "true"
     script("due = the_time;")
-    wait(lambda: state().get("battery") == 3 and guest.bridge.me()["knocked_out"] == 0, "eliminated team returns for next battery")
+    wait(lambda: state().get("battery") == 3, "surviving team advances to the third battery")
 
-    # Let the normal preparation timer run so the host sees the guest's revived
-    # avatar before the first wave evaluates which teams are still alive.
-    wait(lambda: all_spawned(1), "third battery deploys for both teams")
+    wait(lambda: all_spawned(1), "third battery deploys for the surviving team")
+    assert guest.bridge.me()["knocked_out"] != 0 and state()["eliminated"] == [2]
+    assert all("lobby_team_2" in row["teams"] for row in enemies())
     freeze()
     unarmed_opening()
     next_wave(2)
@@ -226,7 +253,7 @@ def survival_waves(ctx):
     assert state()["wave_count"] == 3
     restored_waves = state()["waves"]
     assert restored_waves[1]["remaining"] == saved["waves"][1]["remaining"]
-    assert all(len(fighter) == 4 for fighter in restored_waves[0]["remaining"])
+    assert all(len(fighter) == 5 for fighter in restored_waves[0]["remaining"])
     next_wave(3)
     after_first_wave = len(enemies()) - counts[0]
     for row in enemies():
@@ -292,7 +319,12 @@ def survival_waves(ctx):
     script("due = the_time;")
     wait(lambda: state().get("launched") == 2, "finale launches for the survivor")
     final_wave = next(w for w in state()["waves"] if w["number"] == 2)
-    assert sum(1 if r[2] == 1 else 2 for r in final_wave["remaining"]) == 5, final_wave
+    script('int credits; Online_SurvivalDirectorOptions(1,credits);level.SendMessage("director_credits "+credits);')
+    credits = int(host.bridge.call("level_messages", prefix="director_credits")["messages"][-1].split()[-1])
+    spend = sum((1 if r[2] == 1 else 2) + (1 << i) - 1 +
+                int(_probe(host, f"Online_EnemyUpgradeCost({r[4]})", "level"))
+                for i, r in enumerate(final_wave["remaining"]))
+    assert spend == 5 + credits, (spend, credits, final_wave)
     for peer in (host, guest):
         assert not script_errors(peer), (peer.name, script_errors(peer))
     return {"passed": True, "metrics": {"teams": 2, "overlapping_waves_restored": 2,

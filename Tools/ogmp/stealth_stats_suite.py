@@ -52,7 +52,7 @@ def stealth_stats(ctx):
          "fixtures initialized")
     # Earn through the campaign reward/bank path and buy shared upgrades.
     # Every teammate gets the replicated ranks.
-    _code(host, f'for(int n=0;n<6;++n){{ProgressionReportHit({near},{hero},0,true);'
+    _code(host, f'for(int n=0;n<16;++n){{ProgressionReportHit({near},{hero},0,true);'
           'ProgressionCheckpoint();ProgressionResetAttempt();}ProgressionBeginShop(false);')
     wait(lambda: data(guest,owner)["view"].get("shop_open"), "shared shop replicated")
     leader, buyer = owner, host
@@ -66,7 +66,8 @@ def stealth_stats(ctx):
     assert "+4 percentage points" in cards["luck"]["description"]
     untrained_speed = float(probe("", "run_speed/_base_run_speed", hero))
     for key in ("stealth_passive","stealth_active","luck","speed","damage"):
-        assert data(buyer,leader,action="buy",key=key)["submitted"]
+        for _ in seats:
+            assert data(buyer,leader,action="buy",key=key)["submitted"]
     def installed():
         return all(stats(p,r["avatar_id"]).get("progression_stealth_passive") == 1 and
                    stats(p,r["avatar_id"]).get("progression_stealth_active") == 1 and
@@ -77,7 +78,7 @@ def stealth_stats(ctx):
          "shared Luck propagated to both HUDs")
     for p in peers:
         ledger = data(p,owner)["ledger"]
-        assert any(t["stealth_passive"] == t["stealth_active"] == t["luck"] == 1 for t in ledger["teams"])
+        assert all(row["stealth_passive"] == row["stealth_active"] == row["luck"] == 1 for row in ledger["players"])
         side_stats = data(p,owner)["view"]["stats"]
         assert math.isclose(side_stats["reward_chance"], .24)
         assert math.isclose(side_stats["passive_range"], .93, abs_tol=1e-6)

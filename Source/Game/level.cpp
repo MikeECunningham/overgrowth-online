@@ -21,6 +21,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Online/match_score.h>
 #include "level.h"
 
 #include <Scripting/angelscript/ascontext.h>
@@ -74,6 +75,7 @@ const char* kAdaptHookFloat = "bool AdaptLevelHookFloat(int, const string &in, f
 }
 
 void Level::Dispose() {
+    MatchScore::Reset();
     showing_results = false;
     Message("dispose_level");
 
@@ -142,6 +144,8 @@ void Level::Initialize(SceneGraph* scenegraph, GUI* gui) {
     // Start the map-independent director with the loaded scene.
     if (scenegraph->bullet_world_ && Online::Instance()->IsActive() && Online::Instance()->IsSurvivalMode()) {
         level_script = "survival.as";
+    } else if (scenegraph->bullet_world_ && Online::Instance()->IsActive() && Online::Instance()->IsDeathmatch()) {
+        level_script = "deathmatch.as";
     } else if (Online::Instance()->IsActive() && (level_script == "multi_arena.as" || level_script == "arena_level.as")) {
         LOGI << "Overgrowth Online: " << level_script << " -> online_arena.as" << std::endl;
         level_script = "online_arena.as";

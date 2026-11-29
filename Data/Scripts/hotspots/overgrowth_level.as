@@ -391,7 +391,12 @@ void SetEnabledCharacterAndItems(int id, bool enabled){
     for(int item_index=0; item_index<6; ++item_index){
         int item_id = char.GetArrayIntVar("weapon_slots",item_index);
         if(item_id != -1 && ObjectExists(item_id)){
-            ReadObjectFromID(item_id).SetEnabled(enabled);
+            Object@ item = ReadObjectFromID(item_id);
+            ScriptParams@ gear = item.GetScriptParams();
+            // A guest can finish its checkpoint reset after the host has
+            // replaced this authored weapon with the player's shop selection.
+            bool replaced = gear.HasParam("Progression Replaced Weapon") && gear.GetInt("Progression Replaced Weapon") >= 0;
+            item.SetEnabled(enabled && !replaced);
         }
     }
 }

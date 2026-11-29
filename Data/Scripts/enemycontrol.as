@@ -161,7 +161,7 @@ MovementObject@ LobbyEscortPlayer() {
     }
 
     MovementObject@ player = ReadCharacterID(lobby_escort_player_id);
-    if(!ReadObjectFromID(player.GetID()).GetEnabled() || !this_mo.OnSameTeam(player)) {
+    if(!ReadObjectFromID(player.GetID()).GetEnabled() || player.GetIntVar("knocked_out") != _awake || !this_mo.OnSameTeam(player)) {
         return null;
     }
     return player;
@@ -176,15 +176,14 @@ bool LobbyEscortRecentDamage(MovementObject@ character) {
 }
 
 void UpdateLobbyEscortCombat() {
-    MovementObject@ player = LobbyEscortPlayer();
-    if(player is null) {
-        lobby_escort_last_player_id = -1;
-        lobby_escort_combat_until = -1.0f;
+    if(!lobby_escort_bot) {
         return;
     }
 
-    if(lobby_escort_last_player_id != player.GetID()) {
-        lobby_escort_last_player_id = player.GetID();
+    MovementObject@ player = LobbyEscortPlayer();
+    int player_id = player is null ? -1 : player.GetID();
+    if(lobby_escort_last_player_id != player_id) {
+        lobby_escort_last_player_id = player_id;
         lobby_escort_combat_until = -1.0f;
         lobby_escort_threat_check_time = -1.0f;
     }
@@ -194,10 +193,10 @@ void UpdateLobbyEscortCombat() {
     }
     lobby_escort_threat_check_time = time + kLobbyEscortThreatCheckInterval;
 
-    bool fighting = LobbyEscortRecentDamage(player) || LobbyEscortRecentDamage(this_mo);
+    bool fighting = LobbyEscortRecentDamage(this_mo) || (player !is null && LobbyEscortRecentDamage(player));
     int response_target = -1;
-    int player_target = player.GetIntVar("target_id");
-    if(player.GetIntVar("state") == _attack_state && MovementObjectExists(player_target)) {
+    int player_target = player !is null && player.GetIntVar("state") == _attack_state ? player.GetIntVar("target_id") : -1;
+    if(MovementObjectExists(player_target)) {
         MovementObject@ enemy = ReadCharacterID(player_target);
         if(ReadObjectFromID(player_target).GetEnabled() &&
            enemy.GetIntVar("knocked_out") == _awake &&
@@ -207,26 +206,30 @@ void UpdateLobbyEscortCombat() {
             response_target = player_target;
         }
     }
+    // An escort still defends itself when its last human is down. Use a real
+    // avatar ID here so an untargeted swing (-1) never counts as an attack.
+    int self = this_mo.GetID();
+    int defended = player is null ? self : player_id;
     for(int i = 0, count = GetNumCharacters(); i < count && response_target == -1; ++i) {
         MovementObject@ enemy = ReadCharacter(i);
-        if(enemy.GetID() == this_mo.GetID() ||
+        if(enemy.GetID() == self || enemy.static_char ||
            !ReadObjectFromID(enemy.GetID()).GetEnabled() ||
            enemy.GetIntVar("knocked_out") != _awake ||
            this_mo.OnSameTeam(enemy) ||
-           (distance_squared(enemy.position, player.position) > 625.0f &&
-            distance_squared(enemy.position, this_mo.position) > 625.0f)) {
+           (distance_squared(enemy.position, this_mo.position) > 625.0f &&
+            (player is null || distance_squared(enemy.position, player.position) > 625.0f))) {
             continue;
         }
 
         int target = enemy.GetIntVar("target_id");
         bool incoming = enemy.GetIntVar("state") == _attack_state &&
-                        (target == player.GetID() || target == this_mo.GetID());
+                        (target == self || target == defended);
         if(!incoming && enemy.HasVar("goal") && enemy.HasVar("chase_target_id")) {
             target = enemy.GetIntVar("chase_target_id");
             bool can_pursue = !enemy.HasVar("combat_allowed") || enemy.GetBoolVar("combat_allowed") ||
                               (enemy.HasVar("chase_allowed") && enemy.GetBoolVar("chase_allowed"));
             incoming = can_pursue && enemy.GetIntVar("goal") == _attack &&
-                       (target == player.GetID() || target == this_mo.GetID());
+                       (target == self || target == defended);
         }
         if(incoming) {
             fighting = true;
@@ -441,6 +444,8 @@ bool WantsToDragBody() {
 }
 
 void ResetMind() {
+    has_roam_target = false;
+    roam_retry = 0;
     goal = _patrol;
     // Keep native lobby identity through recovery/retry; only combat memory
     // belongs to this incarnation of the character.
@@ -1417,11 +1422,14 @@ int GetClosestKnownThreat() {
     return closest_enemy;
 }
 
-void CheckForNearbyWeapons() {
-    if(species != _wolf && get_weapon_time < kMaxGetWeaponTime) {
+bool survival_intermission = false;
+float next_idle_weapon_check = 0.0f;
+
+void CheckForNearbyWeapons(bool idle_survival = false) {
+    if(species != _wolf && (idle_survival || get_weapon_time < kMaxGetWeaponTime)) {
         bool wants_to_get_weapon = false;
 
-        if(weapon_slots[primary_weapon_slot] == -1 && hostile) {
+        if(weapon_slots[primary_weapon_slot] == -1 && (hostile || idle_survival)) {
             /* int nearest_weapon = -1;
             float nearest_dist = 0.0f;
             const float _max_dist = 30.0f;
@@ -1470,9 +1478,10 @@ void CheckForNearbyWeapons() {
         }
 
         if(wants_to_get_weapon) {
-            if(get_weapon_delay >= 0.0f) {
+            if(!idle_survival && get_weapon_delay >= 0.0f) {
                 get_weapon_delay -= time_step;
             } else {
+                if (idle_survival) get_weapon_time = 0.0f;
                 old_goal = goal;
                 old_sub_goal = sub_goal;
                 SetGoal(_get_weapon);
@@ -1809,6 +1818,11 @@ void UpdateBrain(const Timestep &in ts) {
     switch(goal) {
     case _patrol:
     case _escort:
+        if (survival_intermission && knocked_out == _awake && weapon_slots[primary_weapon_slot] == -1 &&
+            time >= next_idle_weapon_check) {
+            next_idle_weapon_check = time + RangedRandomFloat(0.8f, 1.2f);
+            CheckForNearbyWeapons(true);
+        }
         ai_attacking = false;
         break;
     case _flee:
@@ -2826,7 +2840,60 @@ vec3 GetCheckedRepulsorForce() {
     return repulsor_force;
 }
 
+bool deathmatch_roamer = false;
+bool has_roam_target = false;
+vec3 roam_target, roam_last_position;
+float roam_retry = 0, roam_progress_check = 0;
+
+bool HasRoamRoute(vec3 from, vec3 to) {
+    NavPath route = GetPath(from, to, inclusive_flags, exclusive_flags);
+    return route.success && route.NumPoints() > 0 && distance_squared(route.GetPoint(route.NumPoints()-1), to) < 1.0f;
+}
+
+vec3 DeathmatchPatrol() {
+    if (has_roam_target && (distance_squared(this_mo.position, roam_target) < 2.25f ||
+        (time >= roam_progress_check && distance_squared(this_mo.position, roam_last_position) < 1.0f))) {
+        has_roam_target = false;
+        roam_retry = time + RangedRandomFloat(0.5f, 1.0f);
+    }
+    if (!has_roam_target) {
+        if (time < roam_retry || !on_ground) return vec3(0);
+        roam_retry = time + RangedRandomFloat(0.5f, 1.0f);
+        float angle = RangedRandomFloat(0, 6.283185f);
+        vec3 probe = this_mo.position + vec3(cos(angle), 0, sin(angle)) * RangedRandomFloat(3, 25);
+        // A ray through the scene can hit a balcony or rooftop, including floors
+        // above the starting polygon. Vary its top to also search underneath.
+        vec3 bottom = probe - vec3(0, 16, 0);
+        vec3 surface = col.GetRayCollision(probe + vec3(0, RangedRandomFloat(1, 16), 0), bottom);
+        if (surface == bottom) return vec3(0);
+        NavPoint dest = GetNavPoint(surface);
+        if (!dest.IsSuccess() || distance_squared(surface, dest.GetPoint()) > 2.25f) return vec3(0);
+        vec3 target = dest.GetPoint();
+        if (!HasRoamRoute(this_mo.position, target)) {
+            if (g_stick_to_nav_mesh) return vec3(0);
+            PredictPathOutput link = PredictPath(this_mo.position, target);
+            if (link.type == _ppt_none || (link.type == _ppt_drop && link.start_pos.y - link.end_pos.y > 5.0f))
+                return vec3(0);
+            NavPoint approach = GetNavPoint(link.start_pos);
+            if (!approach.IsSuccess() || distance_squared(approach.GetPoint(), link.start_pos) > 2.25f ||
+                !HasRoamRoute(this_mo.position, approach.GetPoint())) return vec3(0);
+            NavPoint landing = GetNavPoint(link.end_pos);
+            if (!landing.IsSuccess() || distance_squared(landing.GetPoint(), link.end_pos) > 2.25f ||
+                !HasRoamRoute(landing.GetPoint(), target)) return vec3(0);
+        }
+        roam_target = target;
+        has_roam_target = true;
+        roam_progress_check = time;
+    }
+    if (time >= roam_progress_check) {
+        roam_last_position = this_mo.position;
+        roam_progress_check = time + 3.0f;
+    }
+    return GetMovementToPoint(roam_target, 0.0f);
+}
+
 vec3 GetPatrolMovement() {
+    if (deathmatch_roamer) return DeathmatchPatrol();
     // Return to original orientation if only have the one waypoint (mostly important for leaning on things)
     if(patrol_wait_until != 0.0 && waypoint_target_id != -1 && ObjectExists(waypoint_target_id) &&
             time < patrol_wait_until &&
@@ -3546,7 +3613,7 @@ void ResetWaypointTarget() {
 }
 
 WalkDir WantsToWalkBackwards() {
-    if(goal == _patrol && waypoint_target_id == -1) {
+    if(goal == _patrol && waypoint_target_id == -1 && !deathmatch_roamer) {
         if(repulsor_delay > 0) {
             return WALK_BACKWARDS;
         } else {

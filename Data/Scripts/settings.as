@@ -614,10 +614,12 @@ void AddAudioScreen(){
 void AddGameScreen(){
     current_screen = "Game";
 
-    AddCheckBox("Show difficulty scaling readout", settings_content, "show_difficulty_readout");
+    DualColumns displays("hud_displays", 800);
+    AddCheckBox("Difficulty scaling", displays.left, "show_difficulty_readout", 0.0f);
+    AddCheckBox("Progression stats", displays.right, "show_stats_readout", 0.0f);
+    settings_content.append(displays.main);
     if(!PersonalSettingsOnly()) {
         AddCheckBox("Automatic Ledge Grab", settings_content, "auto_ledge_grab");
-        AddCheckBox("Show progression stats", settings_content, "show_stats_readout");
         AddCheckBox("Show frame rate and frame time", settings_content, "fps_label");
         array<string> locale_values = GetLocaleShortcodes();
         array<string> locale_names = GetLocaleNames();

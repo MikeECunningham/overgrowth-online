@@ -86,6 +86,7 @@ def survival_lobby(ctx):
     host.bridge.call("pointer", x=200, y=100, buttons=0)
     wait(lambda: host.bridge.status()["level_loaded"] and live_opponents() and state().get("battery") == 1
          and state().get("launched") == 1, "left click starts a fresh run")
+    assert _probe(host, saved_rules, "level") == "true"
     assert host.bridge.call("progression", actor=owner)["view"]["held"] == 0
     _code(host, "SetKnockedOut(_dead); Ragdoll(_RGDL_LIMP);", host.bridge.me()["id"])
     wait(lambda: state().get("phase") == 5, "second scoreboard")
@@ -135,5 +136,18 @@ def survival_lobby(ctx):
         peer.bridge.call("menu", script="multiplayer_lobby.as")
         wait(lambda: _probe(peer, saved_rules) == "true", "peer receives saved race and seed")
     assert _probe(host, selected + '.id') == "survival" and _probe(host, "LobbyGetMap()") == SANDBOX_MAP
+    assert _probe(host, 'LobbySetModeSetting("og-online-survival.randomize_retries",1)') == "true"
+    assert _probe(host, "LobbyStart()") == "true"
+    for peer in (host, guest):
+        _ready(peer, SANDBOX_MAP)
+    wait(live_opponents, "opening wave before randomized retry")
+    _code(host, "OnlineRetry();", "level")
+    wait(lambda: host.bridge.status()["level_loaded"] and live_opponents() and
+         int(_probe(host, 'LobbyGetModeSetting("survival_seed")', "level")) != 48003,
+         "retry switches the wave seed")
+    new_seed = _probe(host, 'LobbyGetModeSetting("survival_seed")', "level")
+    wait(lambda: guest.bridge.status()["level_loaded"] and
+         _probe(guest, 'LobbyGetModeSetting("survival_seed")', "level") == new_seed,
+         "guest receives the new seed")
     assert not script_errors(host) and not script_errors(guest), (script_errors(host), script_errors(guest))
     return {"passed": True, "metrics": {"teams": 2, "restored_map": SANDBOX_MAP}, "notes": []}

@@ -108,11 +108,36 @@ def friendly_progression(ctx):
         return next((c for c in view(peer,p2)["cards"] if c["id"] == "restore_health"), None)
     def quoted(peer, cost):
         card = restore_card(peer)
-        return card and card["full_cost"] == 10 and card["cost"] == cost and card["available"] == (cost > 0)
+        return card and card["full_cost"] == 13 and card["cost"] == cost and card["available"] == (cost > 0)
 
+    # Separate wallets request the same team's treatment while the guest
+    # still shows the old quote. Together they must pay for two wounds once.
+    _code(h, "RecoverHealth();permanent_health=temp_health=.5f;", avatar(h,p1))
+    injure_guest()
+    before = wallet(h,p1)[0] + wallet(g,p2)[0]
+    wait(lambda: view(g,p2).get("heal_all_price") == view(h,p1).get("heal_all_price") == 14,
+         "both individual shops quote the whole team")
+    h.bridge.call("net_sim", latency_ms=350)
+    assert act(h,p1,"buy","heal_all")
+    assert act(g,p2,"buy","heal_all")
+    wait(lambda: guest_vitals_match(lambda hp: hp >= .999) and quoted(g,0)
+         and view(h,p1)["heal_all_price"] == view(g,p2)["heal_all_price"] == 0
+         and wallet(h,p1)[0] + wallet(g,p2)[0] == before - 14,
+         "both shops update and the team pays exactly once")
+    h.bridge.call("net_sim", latency_ms=0)
+
+    # The remote shopper can pay for the host directly, without changing the upgrade target.
+    before = wallet(g,p2)[0]
+    host_balance = wallet(h,p1)[0]
+    _code(h, "permanent_health=temp_health=.8f;", avatar(h,p1))
+    wait(lambda: any(row["equip_target"] == p1 and row["heal_quote"] == 3 for row in view(g,p2)["equipment"]),
+         "guest sees host's personal heal")
+    assert g.bridge.call("progression",actor=p2,target=p1,action="heal_member")["submitted"]
+    wait(lambda: wallet(g,p2)[0] == before-3 and view(h,p1)["heal_all_price"] == 0, "guest pays for host")
+    assert wallet(h,p1)[0] == host_balance
     expected_held = wallet(g,p2)[0]
     assert data(h,p2)["ledger"]["completed_rounds"] == 1
-    for health, price in ((.8, 2), (.3, 7)):
+    for health, price in ((.8, 3), (.3, 9)):
         injure_guest(health)
         wait(lambda: all(quoted(peer, price) for peer in (h, g)), "host and guest quote the guest's current injury")
         assert act(g,p2,"buy","restore_health")
@@ -126,7 +151,7 @@ def friendly_progression(ctx):
     # Delay the host's outgoing heal after it accepts a valid purchase. The
     # injured owner's knockout in transit must leave the original balance intact.
     injure_guest()
-    wait(lambda: all(quoted(peer, 5) for peer in (h, g)), "injured guest before delayed purchase")
+    wait(lambda: all(quoted(peer, 7) for peer in (h, g)), "injured guest before delayed purchase")
     h.bridge.call("net_sim", latency_ms=800)
     assert act(g,p2,"buy","restore_health")
     wait(lambda: not restore_card(h), "host reserves the purchase")
@@ -139,7 +164,7 @@ def friendly_progression(ctx):
     h.bridge.call("net_sim", latency_ms=0)
     _code(g, "Recover();", guest_avatars[1][1])
     injure_guest()
-    wait(lambda: all(quoted(peer, 5) for peer in (h, g)), "the failed purchase releases the reservation")
+    wait(lambda: all(quoted(peer, 7) for peer in (h, g)), "the failed purchase releases the reservation")
     assert wallet(h,p2) == wallet(g,p2) == expected_wallet
     assert act(h,p1,'ready') and act(g,p2,'ready')
     wait(lambda: not view(h,p1).get("shop_open"),"both ready end shop")
@@ -169,23 +194,24 @@ def friendly_progression(ctx):
     assert wallet(h,p2) == wallet(g,p2) == before_free
     end()
     join_campaign(1)
-    kill();kill()
+    for _ in range(4):
+        kill()
     _code(h,'ProgressionBeginShop(false);',"level")
     wait(lambda: view(h,p1).get("shop_open"), "shared host shop")
     assert not view(g,p2).get("shop_open")
     before = wallet(h,p1)
     assert not act(g,p2,'buy','damage')
     assert act(h,p1,'buy','damage')
-    wait(lambda: wallet(g,p2)[0]==before[0]-16, "host purchase debits shared wallet")
-    assert any(t["damage"]==1 for t in data(h,p1)["ledger"]["teams"])
+    wait(lambda: wallet(g,p2)[0]==before[0]-32, "host pays 16 XP for each of two shared stat recipients")
+    assert sum(p["damage"] for p in data(h,p1)["ledger"]["players"]) == 2
     other_actor = avatar(g,p2)
     _code(g, "permanent_health=.5f;temp_health=.5f;blood_health=1;block_health=1;", other_actor)
     def shared_recovery():
         return next((c for c in view(h,p1)["cards"] if c["id"] == "restore_health"), {})
-    price = data(h,p1)["ledger"]["completed_rounds"] + 4
+    price = (shared_recovery()["full_cost"] + 1) // 2
     wait(lambda: shared_recovery().get("cost") == price, "shared price uses the recipient's injuries")
     assert act(h,p1,'buy','restore_health')
-    wait(lambda: wallet(h,p1)[0] == before[0]-16-price and shared_recovery().get("cost") == 0,
+    wait(lambda: wallet(h,p1)[0] == before[0]-32-price and shared_recovery().get("cost") == 0,
          "shared wallet pays once for its injured fighter")
     assert act(h,p1,'ready')
     wait(lambda: not view(h,p1).get("shop_open"),"host readiness advances shared shop")

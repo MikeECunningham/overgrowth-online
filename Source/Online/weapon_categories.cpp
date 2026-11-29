@@ -38,6 +38,8 @@ bool Asset(const std::string& path) { return OnlineUtility::IsSafeAssetPath(path
 struct Mechanics {
     std::string model, sharpness;
     bool tangent_model = false;
+    int grip_hands = 1;
+    bool can_sheathe = false;
     std::vector<std::string> fields;
     bool operator==(const Mechanics& other) const {
         return model == other.model && sharpness == other.sharpness &&
@@ -127,8 +129,13 @@ bool ReadMechanics(const std::string& path, Mechanics& result, AvailableAssets& 
         !assets.References(*root)) return false;
     // Item::Load visits fields in order. Repeated overrides may win, and
     // multiple <lines> elements append in order even across separate sections.
-    for (auto* child = root->FirstChildElement(); child; child = child->NextSiblingElement())
-        if (child != look) result.fields.push_back(ElementKey(*child));
+    for (auto* child = root->FirstChildElement(); child; child = child->NextSiblingElement()) {
+        if (child == look) continue;
+        result.fields.push_back(ElementKey(*child));
+        const std::string tag = child->Value();
+        if (tag == "grip") child->QueryIntAttribute("hands", &result.grip_hands);
+        if (tag == "sheathe") result.can_sheathe = true;
+    }
 
     std::string appearance = Attr(*look, "obj_path");
     if (!Asset(appearance)) return false;
@@ -217,6 +224,8 @@ struct CatalogBuilder {
                 if (cat.skins.empty()) {
                     skin.rarity = 0;
                     reference[id] = mechanics;
+                    cat.grip_hands = mechanics.grip_hands;
+                    cat.can_sheathe = mechanics.can_sheathe;
                 } else if (!(reference[id] == mechanics)) {
                     LOGW << "Weapon catalog: " << skin.path << " differs in gameplay from " << cat.skins.front().path << std::endl;
                     continue;

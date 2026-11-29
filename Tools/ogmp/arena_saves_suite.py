@@ -34,6 +34,7 @@ def arena_saves(ctx):
 
     def save(peer, slot):
         old = card(peer, slot).read_text() if card(peer, slot).exists() else ""
+        wait(lambda: probe(peer, "SessionCanSave()") == "true", "Arena deployment and equipment restore complete")
         _code(peer, f"SessionSave({slot});")
         wait(lambda: card(peer, slot).exists() and card(peer, slot).read_text() != old, "Arena card written")
         return json.loads(card(peer, slot).read_text())
@@ -67,11 +68,13 @@ def arena_saves(ctx):
                 "fighters": {r["key"]: (r["points"], r["team"], r["spot"]) for r in value["fighters"]}}
 
     def ready_shop(peers):
+        shared = probe(peers[0], 'LobbyGetModeSetting("progression_shared")') == "1"
         for peer in peers:
             local_avatar = peer.bridge.me()["id"]
             for row in _rows(peer):
-                if not row["bot"] and row["avatar_id"] == local_avatar:
-                    assert peer.bridge.call("progression", actor=row["id"], action="ready")["submitted"]
+                if not row["bot"] and row["avatar_id"] == local_avatar and (not shared or row["host"]):
+                    result = peer.bridge.call("progression", actor=row["id"], action="ready")
+                    assert result["submitted"], (peer.name, row, shared, {k:result["view"].get(k) for k in ("shop_open","ready","shared","spectating","paid_shop")})
 
     menu(host, "LobbyBeginHost();")
     guest.bridge.call("connect", ip="127.0.0.1:28691")
@@ -158,6 +161,9 @@ def arena_saves(ctx):
     # the stale shop/ready timer must be cleared before the restored lobby.
     legacy = json.loads(json.dumps(after_win))
     legacy["version"] = 1
+    for actor in legacy["world"]["actors"].values():
+        actor.pop("inventory", None)
+        actor.pop("pending_weapons", None)
     mods = legacy.pop("session_mods")
     legacy["progression"] = mods["og-online-progression"]["runtime"]
     legacy["rules"]["challenge"] = mods["og-online-scaling"]["runtime"]
@@ -223,6 +229,7 @@ def arena_saves(ctx):
     for peer in (cold, fresh):
         _ready(peer, ARENA_MAP)
     wait(lambda: probe(cold, '""+int(phase)') == "6", "saved match-win shop restored")
+    wait(lambda: probe(cold, "SessionCanSave()") == "true", "post-win card fully restored")
     assert match(cold) == expected(final)
     assert cold.bridge.call("progression", actor=owner)["view"]["held"] == wallet["held"]
     ready_shop((cold, fresh))

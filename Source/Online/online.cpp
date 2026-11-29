@@ -21,6 +21,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Online/match_score.h>
 #include <Online/local_profiles.h>
 #include <thread>
 #include <chrono>
@@ -246,7 +247,7 @@ static bool Finite3(const vec3& v) {
 static std::string CampaignForLevel(const Online& online, const std::string& path) {
     // Freeplay can launch a map also listed in a campaign. Peers must use
     // the lobby's selected rules even when both modes share the same XML.
-    if (online.LobbyMode() == "freeplay" || online.LobbyMode() == "sandbox" || online.IsSurvivalMode())
+    if (online.LobbyMode() == "freeplay" || online.LobbyMode() == "sandbox" || online.IsSurvivalMode() || online.IsDeathmatch())
         return online.LobbyCampaign();
     return ModLoading::Instance().WhichCampaignLevelBelongsTo(path);
 }
@@ -477,6 +478,7 @@ ObjectID Online::CreateLobbyBot(PlayerID id) {
         bot->SetRotation(anchor->GetRotation());
         bot->SetName(player->second.playername);
         bot->ChangeControlScript(graph->level->GetNPCScript(bot));
+        if (bot->ASHasVar("lobby_bot_difficulty")) bot->ASSetFloatVar("lobby_bot_difficulty", LobbyBotBaseDifficulty(id));
         // The ordinary host NPC stream owns its AI, combat, ragdolls and sound.
         Send<OnlineMessages::CreateEntity>(path, position, bot->GetID());
         ScriptParams* params = bot->GetScriptParams();
@@ -489,7 +491,7 @@ ObjectID Online::CreateLobbyBot(PlayerID id) {
             bot->ReceiveScriptMessage("set_combat_allowed false");
         PossessAvatar(id, bot->GetID());  // roster association only; no possession/input slot
         ApplyAssignedTeam(bot->GetID());
-        const bool escorts = lobby_mode_ != "com-wolfire-arena" && lobby_campaign_ != "com-wolfire-arena";
+        const bool escorts = !IsDeathmatch() && lobby_mode_ != "com-wolfire-arena" && lobby_campaign_ != "com-wolfire-arena";
         if (bot->ASHasVar("lobby_escort_bot")) bot->ASSetBoolVar("lobby_escort_bot", escorts);
         if (bot->ASHasVar("lobby_escort_player_id")) {
             ObjectID buddy = -1;
@@ -519,7 +521,7 @@ void Online::AssignLobbyBots() {
     SceneGraph* graph = Engine::Instance()->GetSceneGraph();
     if (!graph || !graph->level) return;
     bool changed = false;
-    const bool escorts = lobby_mode_ != "com-wolfire-arena" && lobby_campaign_ != "com-wolfire-arena";
+    const bool escorts = !IsDeathmatch() && lobby_mode_ != "com-wolfire-arena" && lobby_campaign_ != "com-wolfire-arena";
     for (auto& entry : online_session->player_states) {
         if (!entry.second.is_bot) continue;
         Object* object = graph->GetObjectFromID(entry.second.object_id);
@@ -530,6 +532,7 @@ void Online::AssignLobbyBots() {
         object = graph->GetObjectFromID(entry.second.object_id);
         if (object && object->GetType() == _movement_object) {
             auto* bot = static_cast<MovementObject*>(object);
+            if (bot->ASHasVar("deathmatch_roamer")) bot->ASSetBoolVar("deathmatch_roamer", IsDeathmatch());
             if (bot->ASHasVar("lobby_escort_bot")) bot->ASSetBoolVar("lobby_escort_bot", escorts);
             if (!escorts && bot->ASHasVar("lobby_escort_player_id")) bot->ASSetIntVar("lobby_escort_player_id", -1);
         }
@@ -541,8 +544,8 @@ void Online::AssignLobbyBots() {
     // without interrupting an attack, investigation, weapon pickup or ragdoll.
     static double next_escort_ms = 0.0;
     const double now = OnlineClockMs();
-    if (!host_started_level || coop_cutscene || graph->level->DialogueCameraControl() ||
-        lobby_mode_ == "com-wolfire-arena" || lobby_campaign_ == "com-wolfire-arena" || now < next_escort_ms) return;
+    if (!host_started_level || coop_cutscene || FriendlyProgression::ShopOpen() || graph->level->DialogueCameraControl() ||
+        lobby_mode_ == "com-wolfire-arena" || lobby_campaign_ == "com-wolfire-arena" || IsDeathmatch() || now < next_escort_ms) return;
     next_escort_ms = now + 500.0;
     // Keep logical-player assignments across combat and chapter changes. The
     // current escort_id alone is insufficient while AI temporarily investigates
@@ -649,6 +652,7 @@ void Online::SendPlayerInputState() {
 
 void Online::LateUpdate(SceneGraph* scenegraph) {
     UpdateLobbyHostMigration();
+    MatchScore::Update(scenegraph);
     FriendlyProgression::Update();
     UpdateScriptApi();  // (Overgrowth Online: the script API's sends, deliveries and player events)
     UpdateEditing(scenegraph);  // (Overgrowth Online: building a level together)
@@ -1096,6 +1100,7 @@ void Online::QueueStopMultiplayer(bool transport_lost) {
 void Online::StopMultiplayer() {
     SessionMods::Clear();
     SessionSaves::LeaveLobby();
+    remote_lobby_save_slot_ = -1;
     OnLobbySessionStopping();
     lobby_waiting_ = false;
     lobby_start_pending_ = false;

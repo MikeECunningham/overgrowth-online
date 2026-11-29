@@ -125,7 +125,8 @@ void AttachToMessage::Execute(const OnlineMessageRef& ref, void* object, PeerID 
     Online* online = Online::Instance();
     if ((t->exact_env || t->runtime_item) && online->IsHosting()) return;  // reserved host-authored gear; never relay a forged client attachment
 
-    if (online->IsHosting() && child && child->GetScriptParams()->HasParam("Progression Armor Region")) return;
+    if (online->IsHosting() && child && (child->GetScriptParams()->HasParam("Progression Armor Region") ||
+                                        child->GetScriptParams()->HasParam("Campaign Armor Region"))) return;
 
     // Overgrowth Online: the host decides who holds an item. A client grabbing
     // one that is already in someone else's hand here gets told who has it.

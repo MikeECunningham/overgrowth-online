@@ -1279,11 +1279,14 @@ int GetClosestKnownThreat() {
     return closest_enemy;
 }
 
-void CheckForNearbyWeapons() {
-    if(species != _wolf && get_weapon_time < kMaxGetWeaponTime) {
+bool survival_intermission = false;
+float next_idle_weapon_check = 0.0f;
+
+void CheckForNearbyWeapons(bool idle_survival = false) {
+    if(species != _wolf && (idle_survival || get_weapon_time < kMaxGetWeaponTime)) {
         bool wants_to_get_weapon = false;
 
-        if(weapon_slots[primary_weapon_slot] == -1 && hostile) {
+        if(weapon_slots[primary_weapon_slot] == -1 && (hostile || idle_survival)) {
             /* int nearest_weapon = -1;
             float nearest_dist = 0.0f;
             const float _max_dist = 30.0f;
@@ -1314,7 +1317,7 @@ void CheckForNearbyWeapons() {
                 }
             } */
 
-            int nearest_weapon = (aio_on && aio_weapon_sense) ? AIOPickWeapon(18.0f) :
+            int nearest_weapon = (aio_on && aio_weapon_sense) ? AIOPickWeapon(18.0f, idle_survival) :
                                  GetNearestPickupableWeapon(this_mo.position, aio_on ? 14.0 : 10.0);
 
             if(nearest_weapon != -1) {
@@ -1333,9 +1336,10 @@ void CheckForNearbyWeapons() {
         }
 
         if(wants_to_get_weapon) {
-            if(get_weapon_delay >= 0.0f) {
+            if(!idle_survival && get_weapon_delay >= 0.0f) {
                 get_weapon_delay -= time_step;
             } else {
+                if (idle_survival) get_weapon_time = 0.0f;
                 old_goal = goal;
                 old_sub_goal = sub_goal;
                 SetGoal(_get_weapon);
@@ -1670,6 +1674,11 @@ void UpdateBrain(const Timestep &in ts) {
     switch(goal) {
     case _patrol:
     case _escort:
+        if (survival_intermission && knocked_out == _awake && weapon_slots[primary_weapon_slot] == -1 &&
+            time >= next_idle_weapon_check) {
+            next_idle_weapon_check = time + RangedRandomFloat(0.8f, 1.2f);
+            CheckForNearbyWeapons(true);
+        }
         ai_attacking = false;
         break;
     case _flee:

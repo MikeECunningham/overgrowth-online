@@ -86,7 +86,7 @@ def profile_map_pool(ctx):
         assert view["reward_cards"] and {c["id"] for c in view["reward_cards"]} <= expected | {"ai"}
         wait(lambda: panel(peer, player).get("visible_cards"), "populated upgrade display")
         assert not panel(peer, player).get("empty_upgrades")
-    assert card_keys(host, owner, target=bot) == {"armor_3", "dog_knife", "ai"}
+    assert card_keys(host, owner, target=bot) == expected | {"ai"}
     assert not data(host, owner, action="buy", key="speed")["submitted"]
     for material in (1, 2):
         armor = next(c for c in data(host, owner)["view"]["cards"] if c["id"] == "armor_3")
@@ -158,9 +158,9 @@ def profile_map_pool(ctx):
     wait(lambda: panel(host,owner).get("shop"), "host opens shared shop")
     wait(lambda: panel(guest,visitor).get("spectating"), "guest watches shared shop")
     assert panel(guest,visitor)["shop"] and "ready" not in panel(guest,visitor)["action_rects"]
-    wait(lambda: "Use Heal above" in panel(host,owner).get("empty_upgrades", ""), "heal-only upgrade display")
+    wait(lambda: "Healing is available in Equipment." in panel(host,owner).get("empty_upgrades", ""), "heal-only upgrade display")
     assert "Roll upgrade" in panel(host,owner)["empty_upgrades"]
-    assert card_keys(host,owner) == {"restore_health"} and "restore_health" in panel(host,owner)["action_rects"]
+    assert card_keys(host,owner) == {"restore_health"} and "heal_all" in panel(host,owner)["action_rects"]
     assert not script_errors(host) and not script_errors(guest)
     return {"passed": True, "metrics": {"pooled_unlocks": len(shared), "armor_tiers_bought": 2,
                                         "legacy_shop_restored": True, "empty_guest_pool": True,

@@ -28,6 +28,7 @@
 
 #include <UserInput/keyTranslator.h>
 #include <UserInput/keycommands.h>
+#include <Online/friendly_progression.h>
 
 #include <Internal/config.h>
 #include <Internal/timer.h>
@@ -488,7 +489,7 @@ void Input::HandleEvent(const SDL_Event& event) {
             if (event.key.repeat == false) {
                 keyboard_.handleKeyDownFirst(keysym);
             }
-            keyboard_.handleKeyDown(keysym);
+            keyboard_.handleKeyDown(keysym, FriendlyProgression::ShopOpen());
             KeyCommand::HandleKeyDownEvent(keyboard_, keysym);
             // printf("Keydown: %s\n", SDLKeyToString(sdl_key));
             break;
@@ -827,7 +828,7 @@ void Input::ProcessController(int controller_id, float timestep) {
                 if (menu_source != (mouse_bind ? MenuInputSource::Mouse : MenuInputSource::Keyboard)) continue;
                 if (!mouse_bind && menu_key_presses_[StringToSDLScancode(iter.second)] < std::max(last_pad, last_menu_pointer_activity_)) continue;
             }
-            if (IsKeyDown(iter.second.c_str())) {
+            if (IsKeyDown(iter.second.c_str(), iter.first.compare(0, 5, "menu_") == 0 ? KIMF_ANY : KIMF_PLAYING)) {
                 PlayerInputKeyDown(&control.key_down[iter.first]);
                 use_controller_input_ = false;
             }
@@ -847,6 +848,7 @@ void Input::ProcessController(int controller_id, float timestep) {
         }
     }
     ApplyInjectedInput(control, controller_id);
+    const bool shopping = FriendlyProgression::ShopOpen();
     // Zero all negative keydown counts
     for (auto& iter : kd) {
         if (iter.second.count < 0) {
@@ -854,6 +856,10 @@ void Input::ProcessController(int controller_id, float timestep) {
             iter.second.depth_count = 0;
             iter.second.depth = 0.0f;
         }
+        if ((!shopping && control.held_in_shop.empty()) || iter.first == "quit" || iter.first.compare(0, 5, "menu_") == 0) continue;
+        if (iter.second.depth <= 0) control.held_in_shop.erase(iter.first);
+        else if (shopping) control.held_in_shop.insert(iter.first);
+        else if (control.held_in_shop.count(iter.first)) iter.second = KeyState();
     }
 }
 
@@ -1005,6 +1011,7 @@ void Input::ProcessBindings() {
             js->joystick.ProcessBinding(ControllerInput::R_STICK_YP, "menu_scroll_down");
             js->joystick.ProcessBinding(ControllerInput::L_TRIGGER, "menu_shop_heal");
             js->joystick.ProcessBinding(ControllerInput::R_TRIGGER, "menu_shop_ready");
+            js->joystick.ProcessBinding(ControllerInput::X, "menu_shop_sell_floor");
             js->joystick.ProcessBinding(ControllerInput::L_TRIGGER, "menu_profile_category_prev");
             js->joystick.ProcessBinding(ControllerInput::R_TRIGGER, "menu_profile_category_next");
             js->joystick.ProcessBinding(ControllerInput::LB, "menu_profile_skin_prev");
@@ -1370,9 +1377,9 @@ bool Input::HasKeyboardBinding(SDL_Scancode code, bool debug_bindings_active) co
     return false;
 }
 
-bool Input::IsKeyDown(const char* name) {
+bool Input::IsKeyDown(const char* name, uint32_t filter) {
     if (strlen(name) <= 5 || memcmp(name, "mouse", 5) != 0) {
-        return keyboard_.isScancodeDown(StringToSDLScancode(name), KIMF_PLAYING);
+        return keyboard_.isScancodeDown(StringToSDLScancode(name), filter);
     } else if (strcmp(name, "mousescrollup") == 0) {
         return mouse_.wheel_delta_y_ > 0;
     } else if (strcmp(name, "mousescrolldown") == 0) {

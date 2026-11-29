@@ -4,6 +4,7 @@
 #include <Online/session_mods.h>
 #include <Online/online.h>
 #include <Online/friendly_progression.h>
+#include <Online/weapon_inventory.h>
 #include <Online/Message/set_object_enabled_message.h>
 #include <Main/engine.h>
 #include <Main/scenegraph.h>
@@ -38,9 +39,11 @@ enum class Stage { Idle,
 Stage stage = Stage::Idle;
 Json::Value pending, arena_points, arena_restore, arena_state, campaign_transition;
 int arena_round = 0;
+int pending_slot = -1;
 bool initial_save = false;
 bool client_scene = false;
 bool ledger_applied = false;
+bool world_applied = false, arena_armed = false;
 bool survival_finished = false;
 bool survival_retry = false;
 std::set<int> requested;
@@ -90,7 +93,8 @@ bool Read(int slot, Json::Value& record) {
 bool WorldReady() {
     auto* engine = Engine::Instance();
     auto* graph = engine->GetSceneGraph();
-    return engine->IsLevelLoaded() && graph && graph->level && graph->map_editor &&
+    auto* online = Online::Instance();
+    return !(online->IsActive() && online->LobbyWaiting()) && engine->IsLevelLoaded() && graph && graph->level && graph->map_editor &&
            graph->map_editor->state_ == MapEditor::kInGame &&
            ValidMap(MapPath(engine->GetLatestLevelPath().GetOriginalPathStr()));
 }
@@ -165,10 +169,19 @@ bool ValidWorld(const Json::Value& world) {
     for (const auto& goal : goals)
         if (!goal.isString() || goal.asString().size() > 65536 ||
             goal.asString().find_first_not_of("0123456789 -") != std::string::npos) return false;
+    std::set<int> map_items;
+    std::set<std::string> weapon_paths;
     for (const auto& actor : actors) {
         if (!actor.isObject() || !actor["enabled"].isBool() || !actor["ko"].isInt() ||
             actor["ko"].asInt() < 0 || actor["ko"].asInt() > 2 ||
             !ValidVec(actor["pos"]) || !ValidVec(actor["facing"])) return false;
+        if (actor.isMember("inventory")) {
+            if (!WeaponInventory::ValidSave(actor["inventory"], weapon_paths)) return false;
+            const auto& owed = actor["pending_weapons"];
+            if (!owed.isNull() && (!owed.isInt() || owed.asInt() < 0 || owed.asInt() > 3)) return false;
+            for (const auto& slot : actor["inventory"])
+                if (slot.isMember("map_item") && !map_items.insert(slot["map_item"].asInt()).second) return false;
+        }
         for (const char* key : {"temp_health", "blood_health", "permanent_health"}) {
             const auto& value = actor[key];
             if (!value.isNull() && (!value.isNumeric() || !std::isfinite(value.asDouble()) || std::abs(value.asDouble()) > 1000000)) return false;
@@ -202,6 +215,12 @@ Json::Value CaptureWorld(SceneGraph* graph) {
         if (!ValidVec(row["pos"]) || !ValidVec(row["facing"])) continue;
         row["enabled"] = actor->enabled_;
         row["ko"] = actor->ASGetIntVar("knocked_out");
+        if ((key.compare(0, 4, "seat") == 0 || key.compare(0, 4, "solo") == 0) &&
+            actor->rigged_object() && actor->ASHasVar("weapon_slots")) {
+            row["inventory"] = WeaponInventory(graph, actor).Save();
+            int owed = Online::Instance()->PendingWeaponLoadout(*actor);
+            if (owed) row["pending_weapons"] = owed;
+        }
         for (const char* stat : {"temp_health", "blood_health", "permanent_health"}) {
             if (actor->ASHasVar(stat)) row[stat] = actor->ASGetFloatVar(stat);
         }
@@ -300,14 +319,14 @@ bool Commit(int slot, Json::Value record, const std::vector<unsigned char>& rgb)
     if (previous) deletefile((Base() + "Data/" + Image(slot, old)).c_str());
     return true;
 }
-void ResetSurvivalRun(Online* net) {
+void ResetGameRun(Online* net) {
     for (const auto& seat : net->GetPlayerStates()) {
         if (seat.is_bot && FriendlyProgression::GetBuild(seat.player_id).recruited)
             net->RemoveLobbyPlayer(seat.player_id, net->LobbyHostPlayerID());
     }
     FriendlyProgression::NewSession(true);
     net->ResetModeChallenge();
-    SessionMods::SetData("og-online-survival", "{}");
+    SessionMods::Clear();
 }
 }  // namespace
 
@@ -365,12 +384,18 @@ bool RetrySurvivalRun() {
     if (!net->IsHosting() || !net->IsSurvivalMode() || net->LobbyWaiting() || Loading() || !WorldReady()) return false;
     if (!survival_retry) {
         survival_retry = true;
+        net->RollSurvivalRetrySeed();
         Engine::Instance()->ScriptableUICallback(CurrentMap());
     }
     return true;
 }
 void OnReturnToLobby() {
-    if (survival_finished) ResetSurvivalRun(Online::Instance());
+    // Loading a card intentionally queues a replacement after the old scene closes.
+    if (stage != Stage::OpenLobby) LeaveLobby();
+    survival_retry = false;
+    requested.clear();
+    initial_save = false;
+    ResetGameRun(Online::Instance());
 }
 void SceneLoaded() {
     client_scene = Online::Instance()->IsClient();
@@ -385,7 +410,7 @@ void SceneClosed() {
     // Reset here, before the new map deploys its roster or reads the director.
     if (survival_retry) {
         survival_retry = false;
-        ResetSurvivalRun(Online::Instance());
+        ResetGameRun(Online::Instance());
     }
     requested.clear();
     initial_save = false;
@@ -397,17 +422,25 @@ void SceneClosed() {
 }
 void LeaveLobby() {
     stage = Stage::Idle;
+    pending_slot = -1;
     pending.clear();
     ledger_applied = false;
+    world_applied = arena_armed = false;
     arena_restore.clear();
+}
+int LobbySlot(const std::string& mode, const std::string& campaign, const std::string& map, bool build) {
+    if (stage != Stage::WaitingForStart || mode != pending["mode"].asString() ||
+        campaign != pending["campaign"].asString() || MapPath(map) != pending["map"].asString() ||
+        build != pending["rules"]["build"].asBool()) return -1;
+    return pending_slot;
 }
 bool ResumeLobby(const std::string& mode, const std::string& campaign, const std::string& map, bool build) {
     if (stage != Stage::WaitingForStart) return false;
-    if (mode != pending["mode"].asString() || campaign != pending["campaign"].asString() || MapPath(map) != pending["map"].asString() || build != pending["rules"]["build"].asBool()) {
+    const auto* net = Online::Instance();
+    if (LobbySlot(mode, campaign, map, build) < 0 ||
+        LobbySlot(net->LobbyMode(), net->LobbyCampaign(), net->LobbyMap(), net->LobbyBuild()) < 0) {
         LeaveLobby();
-        SessionMods::Clear();
-        // Changing the saved map starts a fresh run with this lobby's players and handicaps.
-        FriendlyProgression::NewSession(true);
+        ResetGameRun(Online::Instance());
         return false;
     }
     // Keep roster edits made in the restored lobby, including removal of a unit.
@@ -460,7 +493,9 @@ bool Load(int slot) {
     }
     requested.clear();
     ledger_applied = false;
+    world_applied = arena_armed = false;
     pending = std::move(r);
+    pending_slot = slot;
     const bool lobby = pending["lobby"].asBool() || (net->IsActive() && !net->IsLocalOnlySession());
     if (lobby) {
         const bool local_only = pending.get("local_only", false).asBool();
@@ -494,7 +529,7 @@ bool Load(int slot) {
         std::string level_id;
         if (!lookup.empty())
             for (const auto& entry : ModLoading::Instance().GetCampaign(lookup).levels)
-                if (MapPath("Data/Levels/" + entry.path.str()) == pending["map"].asString()) level_id = entry.id.str();
+                if (entry.AssetPath() == pending["map"].asString()) level_id = entry.id.str();
         Engine::Instance()->ScriptableUICallback(level_id.empty() ? pending["map"].asString() : "load_campaign_level " + level_id);
         // The old scene may still be live until the queued load runs.
         scene_ready = Clock::time_point::max();
@@ -518,7 +553,7 @@ void Update() {
         // Before game-over cards had a marker, phase 3 saved a defeated battery.
         if (net->IsSurvivalMode() && (card["finished"] == true ||
             card["session_mods"]["og-online-survival"]["data"]["phase"] == 3)) {
-            ResetSurvivalRun(net);
+            ResetGameRun(net);
             LeaveLobby();
         } else {
             stage = Stage::WaitingForStart;
@@ -536,7 +571,13 @@ void Update() {
             ledger_applied = true;
         }
         if (arena_restore.get("round", 0).asInt() > 0 && arena_round == 0) return;
-        if (arena_round == 0) {
+        auto* graph = engine->GetSceneGraph();
+        const auto& world = pending["world"];
+        for (const auto& seat : net->GetPlayerStates()) {
+            if ((!seat.connected && !seat.is_bot) || !world["actors"].isMember("seat" + std::to_string(seat.player_id))) continue;
+            if (seat.object_id < 0 || !graph->DoesObjectWithIdExist(seat.object_id)) return;
+        }
+        if (arena_round == 0 && !world_applied) {
             auto* level = engine->GetSceneGraph()->level;
             if (pending["world"]["cinematic"] == false && level->DialogueCameraControl()) {
                 level->Message("skip_dialogue");
@@ -546,8 +587,31 @@ void Update() {
             // Install only after level entry has reset the campaign locals and
             // the saved shop ledger is in place. Finishing it consumes this once.
             campaign_transition = pending["world"]["campaign_transition"];
+            world_applied = true;
+            return; // Placement runs on the character owner before restoring its hands.
         }
-        if (net->IsHosting()) net->BroadcastLobby();
+        std::vector<std::pair<MovementObject*, Json::Value>> inventories;
+        for (auto* object : graph->movement_objects_) {
+            auto* actor = static_cast<MovementObject*>(object);
+            auto key = ActorKey(actor);
+            if (!world["actors"].isMember(key) && net->IsHosting() && actor->GetID() == net->CampaignMainAvatarID()) key = "solo0";
+            const auto& slots = world["actors"][key]["inventory"];
+            if (!slots.isArray()) continue;
+            if (!actor->rigged_object() || !actor->as_context) return;
+            inventories.emplace_back(actor, world["actors"][key]);
+        }
+        if (!inventories.empty()) {
+            // Arena redeploys active rounds and clears its starting weapons before arming.
+            if (world["arena"].isObject() && world["arena"]["phase"].asInt() <= 2 && !arena_armed &&
+                !FriendlyProgression::ShopOpen()) return;
+        }
+        if (!world["cinematic"].asBool() && !net->pending_revives.empty()) return;
+        WeaponInventory::Restore(*graph, inventories);
+        if (net->IsHosting()) {
+            for (const auto& seat : inventories)
+                graph->level->Message("session_inventory_restored " + std::to_string(seat.first->GetID()));
+            net->BroadcastLobby();
+        }
         LeaveLobby();
         initial_save = false;
     }
@@ -612,15 +676,18 @@ void CaptureFrame() {
     record["map_name"] = graph->level_name_.empty() ? SplitPathFileName(CurrentMap()).second : graph->level_name_;
     record["mode_name"] = net->IsSurvivalMode() ? "Survival" : net->LobbyMode() == "freeplay" ? "Freeplay" :
                           net->LobbyBuild() ? "Build" : "Sandbox";
+    if (net->IsDeathmatch()) record["mode_name"] = net->IsFreeForAll() ? "Deathmatch (FFA)" : "Team deathmatch";
     if (!camp.empty()) {
         auto lookup = camp;
         auto metadata = ModLoading::Instance().GetCampaign(lookup);
         record["mode_name"] = metadata.title.str().empty() ? camp : metadata.title.str();
         for (const auto& entry : metadata.levels)
-            if (MapPath("Data/Levels/" + entry.path.str()) == CurrentMap() && !entry.title.str().empty())
+            if (entry.AssetPath() == CurrentMap() && !entry.title.str().empty())
                 record["map_name"] = entry.title.str();
     }
     record["rules"] = net->SaveGameRules();
+    if (net->IsDeathmatch())
+        record["rules"]["mode_settings"]["deathmatch"]["og-online-deathmatch.ffa"] = int(net->IsFreeForAll());
     if (record["lobby"].asBool()) record["slots"] = net->SaveLobbySlots();
     record["session_mods"] = SessionMods::Snapshot(SessionMods::Scope::Save);
     record["world"] = CaptureWorld(graph);
@@ -630,6 +697,7 @@ void CaptureFrame() {
     }
     requested.clear();
 }
+void ArenaArmed() { arena_armed = true; }
 int ArenaRound(int round) {
     if (stage == Stage::LoadWorld && arena_restore["arena"].isNull() && arena_restore.get("round", 0).asInt() > 0) round = arena_restore["round"].asInt();
     arena_round = round;

@@ -106,7 +106,8 @@ def progression_purchases(ctx):
     second = next(p["id"] for p in _rows(game) if p["bot"] and p["id"] != first)
     assert build(second)["owner"] == p2 and cards(p1)["recruit"]["cost"] == 12150
     assert cards(rival)["recruit"]["cost"] == 2400
-    assert not ({"bone_health", "speed", "damage", "flesh_health", "fall_resistance"} & cards(p1, first).keys())
+    assert {"bone_health", "flesh_health", "damage", "speed", "fall_resistance",
+            "stealth_passive", "stealth_active"} <= cards(p1, first).keys()
     ai_prices = []
     for tier, cost in enumerate((1800, 3400, 8600), start=1):
         ai_prices.append(buy(p1, "ai", first))
@@ -118,8 +119,8 @@ def progression_purchases(ctx):
     assert buy(p1, "armor_3", first) == 80
     for region, price in enumerate((80, 80, 125, 125, 100, 100), 3):
         assert buy(p2, f"armor_{region}") == price
-    assert buy(p1, "dagger") == 350
-    assert buy(p1, "sword") == 1200 and buy(p1, "spear") == 1000
+    assert buy(p1, "dagger") == 250
+    assert buy(p1, "sword") == 1500 and buy(p1, "spear") == 1500
     assert view()["owned_sword"] and view()["owned_spear"] and view()["owned_dagger"]
     for key, choice in (("none", 0), ("spear", 2), ("sword", 1)):
         act(p1, "equip", key)

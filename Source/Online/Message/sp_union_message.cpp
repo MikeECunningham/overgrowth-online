@@ -95,7 +95,9 @@ void SPUnionMessage::Deserialize(void* object, binn* l) {
 void SPUnionMessage::Execute(const OnlineMessageRef& ref, void* object, PeerID from) {
     SPUnionMessage* t = static_cast<SPUnionMessage*>(object);
     const bool gear_metadata = t->key_name.compare(0, 16, "Campaign Weapon ") == 0 ||
-        t->key_name.compare(0, 17, "Campaign Scaling ") == 0;
+        t->key_name.compare(0, 17, "Campaign Scaling ") == 0 ||
+        t->key_name == "Progression Issued Weapon" || t->key_name == "Progression Issued To Slot" ||
+        t->key_name == "Progression Replaced Weapon";
     if (gear_metadata && Online::Instance()->IsHosting()) return;  // reserved authoritative provenance
     ObjectID object_id = Online::Instance()->GetObjectID(t->param_id);
     if (!Online::Instance()->PeerMayChange(from, object_id)) {

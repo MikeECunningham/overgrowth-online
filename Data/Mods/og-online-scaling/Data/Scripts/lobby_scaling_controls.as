@@ -53,7 +53,7 @@ void DrawLobbyAIRate() {
         SetConfigValueBool("campaign_ai_scaling",selected != 0);
         SaveConfig();
     }
-    LobbyHint("Occasional offensive variations on selected enemies; defensive skill and friendly bots stay authored. Gentle: 0.5x; Standard: 1x; Brisk: 1.5x; Nightmare: 2x. New strengths apply at the next save, load or match.");
+    LobbyHint("Allows the director to buy combat training. Trained fighters run faster and gain an offensive AI adjustment. The rate sets the strength of each training rank.");
 }
 
 void DifficultyFactor(const string &in key, const string &in label, const string &in hint, bool available = true) {
@@ -94,23 +94,23 @@ void DrawLobbyPerformanceScaling() {
 void DrawLobbyScalingControls() {
     if(LobbyScalingDifficulty()) {
         bool survival = LobbyGetMode() == "survival";
+        bool deathmatch = LobbyGetMode() == "deathmatch" || LobbyGetMode() == "team_deathmatch";
         ImGui_Separator();
         ImGui_TextColored(kLobbyTitle, "Scaling factors");
-        DifficultyFactor("campaign_mp_scaling", survival ? "Party stats" : "Party stats and reinforcements",
-            survival ? "Strengthen newly spawned enemies according to the size of the team they face. Bots count less than humans." :
-            "More main-team humans and friendly bots strengthen campaign enemies and add matching reinforcements. Bots count less; enemy numbers grow logarithmically.", survival || LobbyModeIsCampaign());
+        DifficultyFactor("campaign_mp_scaling", LobbyModeIsCampaign() ? "Party stats and reinforcements" : "Party budget",
+            "Additional players increase the difficulty budget. Bots contribute less than humans. Campaign encounters can spend points on reinforcements.",
+            survival || deathmatch || LobbyModeIsCampaign());
         DifficultyFactor("campaign_armor_scaling", "Physical armor",
-            "Adds wearable armor pieces to hostile NPCs as difficulty grows. Coverage starts late and grows gradually; authored equipment is preserved.");
-        DifficultyFactor("campaign_weapon_scaling", survival ? "Weapons for wave enemies" : "Weapons for extra enemies",
-            survival ? "From battery 4, difficulty can arm eligible wave enemies with a dagger, sword or spear." :
-            "Give unarmed reinforcements a chance to carry a dagger, sword or spear as difficulty increases. Wolves never receive weapons.", survival || LobbyModeIsCampaign());
+            "Allows the director to spend points on armor in open equipment slots.");
+        DifficultyFactor("campaign_weapon_scaling", "Enemy weapons",
+            "Allows the director to buy a weapon for an unarmed fighter. Survival unlocks these purchases at battery 4.");
         DrawLobbyAIRate();
         ImGui_Spacing();
         ImGui_Separator();
         ImGui_TextColored(kLobbyTitle, "Progression");
-        DrawModeRate("challenge_time", "Active time", "Standard: +5% enemy durability every five active minutes. Loading, shared pauses and cutscenes do not count.");
-        if(survival || LobbyModeIsArena() || LobbyModeIsCampaign()) DrawModeRate("challenge_round", survival ? "Battery completion" : LobbyModeIsArena() ? "Match completion" : "Level completion",
-            "Standard adds 8% enemy durability per completed campaign level, Arena match or Survival battery. Each completion counts once.");
+        DrawModeRate("challenge_time", "Active time", "Standard adds 0.05 difficulty pressure every five active minutes.");
+        if(survival || deathmatch || LobbyModeIsArena() || LobbyModeIsCampaign()) DrawModeRate("challenge_round", survival ? "Battery completion" : (deathmatch || LobbyModeIsArena()) ? "Match completion" : "Level completion",
+            "Standard adds 0.08 difficulty pressure per completed level, match or battery.");
         DrawLobbyPerformanceScaling();
         ImGui_Spacing();
         ImGui_TextColored(kLobbyDim, "Scaling changes enemies, while the selected starting preset remains the base. Friendly bots retain base stats.");

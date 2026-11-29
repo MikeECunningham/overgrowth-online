@@ -113,11 +113,12 @@ void Update() {
     }
     uint revision = LobbySnapshotRevision();
     if(revision != lobby_revision || lobby_players.length() == 0) {
-        if(!LobbyMigrationBusy() && lobby_maps_from_host != Online_IsHosting()) LobbyReadModes();
+        bool restored_mode = LobbyGetSaveSlot() >= 0 && LobbySelectedMode() < 0;
+        if(!LobbyMigrationBusy() && (lobby_maps_from_host != Online_IsHosting() || restored_mode)) LobbyReadModes();
         lobby_players = LobbyPlayers();
         lobby_revision = revision;
         string mode = LobbyGetMode();
-        if(mode != lobby_displayed_mode || (!LobbyIsHost() && mode != "")) {
+        if(restored_mode || mode != lobby_displayed_mode || (!LobbyIsHost() && mode != "")) {
             show_mode_cards = mode == "";
             map_filter = "";
             lobby_displayed_mode = mode;
@@ -442,6 +443,18 @@ void DrawPlayersForm(const vec2 &in position, const vec2 &in size, float scale) 
         }
         ImGui_NextColumn();
         ImGui_Columns(1);
+        if(player.bot) {
+            ImGui_TextColored(kLobbyDim, "Bot difficulty");
+            ImGui_SameLine();
+            array<string> presets = {"Lobby", "Mode", "Casual", "Hardcore", "Expert"};
+            int choice = player.bot_difficulty;
+            ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
+            ImGui_PushItemWidth(-1.0f);
+            if(MPCombo("##bot_difficulty", choice, presets)) LobbySetBotDifficulty(player.id, choice);
+            ImGui_PopItemWidth();
+            ImGui_EndDisabled();
+            LobbyHint("Lobby follows the base difficulty. Mode uses the mode's starting AI (Casual in Survival). Shop training can raise either.");
+        }
         if(profile !is null) {
             DrawLobbyCosmetics(profile, scale);
             if(profile.problem != "") ImGui_TextColored(kLobbyWarn, profile.problem);
@@ -541,11 +554,20 @@ void DrawModLobbyOptions() {
         ImGui_PushID(option.key);
         if(choices.length() == 0) {
             ImGui_TextColored(kLobbyDim, option.label);
-            ImGui_PushItemWidth(-1.0f);
+            float width = ImGui_GetContentRegionAvailWidth();
+            float button_width = ImGui_CalcTextSize("Randomize seed").x + 24 * mp_window_scale;
+            bool same_row = width > button_width + 100 * mp_window_scale;
+            if(!same_row && MPButton("Randomize seed", vec2(-1, 32 * mp_window_scale)))
+                LobbySetModeSetting(option.key, LobbyNewSeed(value));
+            ImGui_PushItemWidth(same_row ? width - button_width - 8 * mp_window_scale : -1.0f);
             if(ImGui_InputInt("##seed", value, 0, 0)) LobbySetModeSetting(option.key, max(0, value));
             ImGui_PopItemWidth();
             LobbyHint(option.description);
-            if(MPButton("Randomize seed", vec2(-1, 32 * mp_window_scale))) LobbySetModeSetting(option.key, LobbyNewSeed(value));
+            if(same_row) {
+                ImGui_SameLine(0, 8 * mp_window_scale);
+                if(MPButton("Randomize seed", vec2(button_width, 32 * mp_window_scale)))
+                    LobbySetModeSetting(option.key, LobbyNewSeed(value));
+            }
         } else if(choices.length() == 2 && choices[0] == "Off" && choices[1] == "On") {
             bool enabled = value != 0;
             if(MPCheckbox(option.label, enabled)) LobbySetModeSetting(option.key, enabled ? 1 : 0);
@@ -576,8 +598,6 @@ void DrawModeSettingsForm(const vec2 &in position, const vec2 &in size, float sc
         lobby_difficulty_focus = true;
     }
     LobbyHint(ModSessionFeature("scaling") ? "Choose the starting preset and configure optional enemy scaling." : "Choose the starting difficulty preset.");
-    bool show_readout = GetConfigValueBool("show_difficulty_readout");
-    if(MPCheckbox("Show difficulty scaling readout", show_readout)) { SetConfigValueBool("show_difficulty_readout", show_readout); SaveConfig(); }
     DrawModLobbyOptions();
     if(LobbyModeIsArena()) {
         ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
@@ -593,10 +613,11 @@ void DrawLobbySessionActions(float scale, bool can_edit, bool compact = false) {
     bool ready = can_edit && LobbyCanStart();
     float half = (ImGui_GetContentRegionAvailWidth() - 10.0f) * 0.5f;
     ImGui_BeginDisabled(!ready);
-    if(MPButton("Start game", vec2(compact ? half : -1.0f, (compact ? 40.0f : 48.0f) * scale))) {
+    bool continuing = LobbyGetSaveSlot() >= 0;
+    if(MPButton(continuing ? "Continue Game" : "Start Game", vec2(compact ? half : -1.0f, (compact ? 40.0f : 48.0f) * scale))) {
         if(!StartSelectedLobbyMap()) notice = "The game could not start. Check the selection and connected players.";
     }
-    LobbyHint("Start the selected mode and map with this roster.");
+    LobbyHint(continuing ? "Resume the saved game with this roster." : "Start the selected mode and map with this roster.");
     ImGui_EndDisabled();
     if(compact) ImGui_SameLine(0.0f, 10.0f);
     if(LobbyIsHost() && !LobbyMigrationBusy() && MPButton("Load game",vec2(compact ? half : -1.0f,36.0f*scale)))
@@ -610,7 +631,7 @@ void DrawLobbySessionActions(float scale, bool can_edit, bool compact = false) {
     LobbyHint(Online_IsHosting() ? "Close the session for everyone. Transfer host first to let others keep playing." :
                                    "Disconnect this computer and its local players.");
     ImGui_EndDisabled();
-    if(!LobbyIsHost()) ImGui_TextWrapped("Waiting for the host to start.");
+    if(!LobbyIsHost()) ImGui_TextWrapped(continuing ? "Waiting for the host to continue." : "Waiting for the host to start.");
     else if(!LobbyCanStart()) ImGui_TextWrapped("Choose a mode and map before starting.");
     if(notice != "") ImGui_TextColored(kLobbyWarn, notice);
     if(LobbyGetMigrationStatus() != "") ImGui_TextColored(kLobbyTitle, LobbyGetMigrationStatus());
@@ -802,9 +823,11 @@ void DrawGUI() {
     ImGui_PushMenuFont(true);
     ImGui_TextColored(kLobbyTitle, Online_IsHosting() ? "Host lobby" : "Joined lobby");
     ImGui_PopFont();
+    ImGui_SameLine();
+    int save_slot = LobbyGetSaveSlot();
+    ImGui_TextColored(kLobbyTitle, save_slot < 0 ? "New game" : save_slot == 0 ? "Autosave" : "Save slot " + save_slot);
     if(sw >= 1000.0f) {
-        ImGui_SameLine();
-        ImGui_TextColored(kLobbyDim, " / " + lobby_players.length() + " slots / " + LocalPlayers() + " on this couch");
+        ImGui_TextColored(kLobbyDim, lobby_players.length() + " slots / " + LocalPlayers() + " on this couch");
         ImGui_TextColored(kLobbyDim, LobbyRoleSummary());
     } else ImGui_TextColored(kLobbyDim, "" + lobby_players.length() + " slots / " + LocalPlayers() + " local");
     ImGui_NextColumn();

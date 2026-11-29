@@ -72,13 +72,13 @@ def verify(host, which):
         run(f'{params}.SetFloat("AI - Jump Kicks",0.0f);{params}.SetFloat("AI - Air Combat",0.5f);'
             f'{params}.SetFloat("AI - Feints",0.3f);{params}.SetFloat("AI - Weapon Throwing",0.99f);'
             f'ReadObjectFromID({guard}).UpdateScriptParams();')
-    assert float(probe("TacticsBoost()", ADAPTER)) == 0
+    assert float(probe(f"Online_EnemyTacticsBoost({guard})", ADAPTER)) == 0
     for i in range(18):
         run(f'Online_ChallengeEncounterBegin("adapter_{i}");Online_ChallengeEncounterWin("adapter_{i}");')
     assert float(probe("Online_ChallengePressure()")) > .5
-    assert float(probe("TacticsBoost()", ADAPTER)) == 0, "living fighters saw a live change"
+    assert float(probe(f"Online_EnemyTacticsBoost({guard})", ADAPTER)) == 0, "living fighters saw a live change"
     run("Online_CaptureEnemyDifficulty();")
-    boost = float(probe("TacticsBoost()", ADAPTER))
+    boost = float(probe(f"Online_EnemyTacticsBoost({guard})", ADAPTER))
     assert 0 < boost < 1
     factor = 1 + boost
 
@@ -89,15 +89,15 @@ def verify(host, which):
             wait(lambda: math.isclose(float(probe(f'{actor}.GetFloatVar("{field}")')), expected, abs_tol=.0002),
                  f"scaled {field}")
         for _ in range(5):
-            run("ScanFighters(TacticsBoost());", ADAPTER)
+            run("ScanFighters();", ADAPTER)
         assert math.isclose(float(probe(f'{actor}.GetFloatVar("p_aio_air_combat")')), .5 * factor, abs_tol=.0002)
         assert float(probe(f'{params}.GetFloat("AI - Air Combat")')) == .5
     else:
         run(f'{actor}.SetIntVar("max_defense_wait",9);{actor}.SetIntVar("defense_wait",0);'
             f'{actor}.SetIntVar("group_wait",0);{actor}.SetBoolVar("group_fighting_wait",true);'
-            'ScanFighters(TacticsBoost());'
+            'ScanFighters();'
             f'for(int i=0;i<5;i++){{ {actor}.SetIntVar("group_wait",{actor}.GetIntVar("group_wait")+1);'
-            f'{actor}.SetIntVar("defense_wait",{actor}.GetIntVar("defense_wait")+1); ScanFighters(TacticsBoost()); }}', ADAPTER)
+            f'{actor}.SetIntVar("defense_wait",{actor}.GetIntVar("defense_wait")+1); ScanFighters(); }}', ADAPTER)
         assert 5 < int(probe(f'{actor}.GetIntVar("group_wait")')) <= 10
         assert 5 < int(probe(f'{actor}.GetIntVar("defense_wait")')) <= 8
         assert int(probe(f'{actor}.GetIntVar("max_defense_wait")')) == 9
@@ -121,7 +121,7 @@ def verify(host, which):
     duration = float(probe('GetConfigValueFloat("test_adapter_duration")'))
     assert 7000 / factor - .01 <= duration <= 11000 / factor + .01
     run('SetConfigValueBool("campaign_ai_scaling",false);')
-    assert math.isclose(float(probe("TacticsBoost()", ADAPTER)), boost, abs_tol=.0001)
+    assert math.isclose(float(probe(f"Online_EnemyTacticsBoost({guard})", ADAPTER)), boost, abs_tol=.0001)
     run("Online_CaptureEnemyDifficulty();")
     assert probe(f'{params}.HasParam("MaxKoTime")', RECOVERY) == "false"
     assert float(probe(f'{params}.GetFloat("MinKoTime")', RECOVERY)) == 9

@@ -43,7 +43,7 @@ and the remaining Steam friends/relay checks.
 - Campaign faction teams: opposing lobby players and bots deploy at encounters,
   with NPC faction affiliations and independent hostile wildcard teams. Friendly
   bots count toward scaling and spread their escorts across teammates.
-- Three bundled gameplay mods, **Difficulty Scaling**, **Friendly Progression** and **Survival**.
+- Four bundled gameplay mods, **Difficulty Scaling**, **Friendly Progression**, **Survival** and **Deathmatch**.
   They start enabled in **Mods**. The host chooses Scaling in **Difficulty** or
   turns on **Progression** in **Mode settings** for a particular game.
   Its shop offers bone health, flesh health, attack damage and fall resistance.
@@ -124,25 +124,38 @@ During a countdown the host prepares the upcoming formation one fighter or
 weapon at a time. Each peer keeps those objects dormant until the wave starts.
 When the battery-end shop opens, unattended weapons return to the last player
 who carried them if that player has a compatible free hand or belt slot.
+Between batteries, unarmed companion bots also look for reachable weapons
+while patrolling or following a teammate.
 
 On open ground, waves spawn 12–20 units away in battery 1. Both radii grow
 until the ring reaches 40–64 units in battery 20. Confined maps use a closer
 ring when the preferred one has no reachable ground. Raiders approach the
 deployment area and use their senses to find players. The first three
 batteries spawn unarmed rats and rabbits. The wave seed determines how each team’s
-budget buys a mix of fighters and weapons. Two rats cost as much as one rabbit.
+budget buys a mix of fighters and weapons. A rat costs one point and a rabbit
+costs two. Each additional fighter also costs a crowd surcharge, starting at one
+point for the second fighter and three for the third. Difficulty Scaling adds
+party and encounter pressure to this budget and offers training, stronger stats
+and equipment as alternative purchases.
 Each wave has a larger budget than the preceding wave in the same battery.
 The director uses each team's largest deployment that battery, so losing a
 teammate cannot reduce the finale's budget. Teams with the same deployment size
 receive matching formations. Eliminating
 a team removes its opponents while other teams are still fighting. Clearing
-a battery plays the Arena victory cue and gives the finishing hit three seconds
-on camera before the shop or free upgrades open. When the last team goes down,
+a battery plays the Arena victory cue and starts a ten-second countdown before
+the shop or free upgrades open. The next battery has a separate ten-second
+countdown, including deployment, plus the configured shopping time. When the last team goes down,
 its opponents stay on screen for three seconds. The scoreboard shows waves
 cleared and enemies defeated by each team. The host can left-click to start a
 fresh run at battery 1 or right-click to return the party to the lobby.
-Retry in the Survival pause menu also starts a fresh run. Continue on a game-over autosave
+Corpses and abandoned wave weapons last through the end of the following
+battery. Retry in the Survival pause menu also starts a fresh run. Enable
+**Randomize seed between retries** to draw another wave seed on either retry path. Continue on a game-over autosave
 reopens that lobby with its settings and slots.
+
+**Deathmatch** uses automatic balanced teams. **Force lobby teams** uses the
+host’s assignments, and **Free for all** makes each fighter an opponent.
+Hold **Tab** during play to open the scoreboard.
 
 The wave countdown has a dark background for visibility against the sky. The
 host’s difficulty readout stays visible through battery breaks, including while
@@ -176,7 +189,7 @@ The host can choose **Add slot** in the lobby or pause menu. A new slot starts w
 
 **Settings → Mod settings → Friendly Progression** has independent **Cosmetic progression** and **Non-cosmetic progression** checkboxes. Each profile earns one token every 10 campaign levels cleared, 10 Arena matches won or 10 Survival batteries survived. The three counters carry over independently between sessions for named profiles. Spend a token on **Roll cosmetic** or **Roll upgrade** in **Settings → Profiles** or in the player's lobby entry. Each draw gives something the profile has yet to unlock. Players share the upgrades their profiles bring to a map at its start. Turning cosmetic progression off restores the original outfit and weapon selections.
 
-**Save game** in the pause menu offers six manual slots on the host’s machine. **Load game** is available from the main menu, lobby and pause menu. Each card shows a camera preview, mode, map and save time. **Continue** opens the autosave, updated at level entry, campaign checkpoints and Arena deployments. Loading a lobby game first restores its settings and roster in the lobby. The host can reassign the saved units before pressing **Start**. Manual campaign saves restore authored actors and objective progress. Loading an Arena fight restarts its round with the saved scores and match setup. A save made in a shop reopens that shop.
+**Save game** in the pause menu offers six manual slots on the host’s machine. **Load game** is available from the main menu, lobby and pause menu. Each card shows a camera preview, mode, map and save time. **Continue** opens the autosave, updated at level entry, campaign checkpoints and Arena deployments. Loading a lobby game restores its settings and roster and shows the save slot at the top. The host can reassign seats before pressing **Continue Game**. Each seat keeps the weapons in its hands and on its belt, including weapons picked up during play. Manual campaign saves restore authored actors and objective progress. Loading an Arena fight restarts its round with the saved scores and match setup. A save made in a shop reopens that shop.
 
 Bots appear in the
 same roster, with host-managed names, teams and removal, but have no controller

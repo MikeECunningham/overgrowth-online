@@ -27,6 +27,7 @@
 #include <array>
 #include <string>
 #include <map>
+#include <set>
 #include <vector>
 
 class Joystick {
@@ -95,6 +96,7 @@ struct PlayerInput {
     bool remote_controlled;
 
     KeyDownMap key_down;
+    std::set<std::string> held_in_shop;
 
     PlayerInput();
 };

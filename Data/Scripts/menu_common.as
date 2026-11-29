@@ -646,7 +646,6 @@ class DropdownMenu : GUIElement{
             choice.addMouseOverBehavior(text_color_mouse_over, "");
             choice.setClip(false);
             choice_holder.setElement(choice_extra);
-            choices_divider.append(choice_holder);
             choice_holder.setSizeX(restore_container.getSizeX());
             choice_holder.setSizeY(restore_container.getSizeY());
             
@@ -662,7 +661,17 @@ class DropdownMenu : GUIElement{
             AddControllerItem(choice_extra, onclick);
 
             if(i == uint(configuration.GetCurrentOptionIndex())){
-                current_index = i;
+                current_index = int(sub_controller_items.length()) - 1;
+            }
+
+            IMDivider@ extra = configuration.conf.OptionControl(i);
+            if (extra is null) choices_divider.append(choice_holder);
+            else {
+                IMDivider row(DOHorizontal);
+                row.append(choice_holder);
+                row.append(extra);
+                choices_divider.setSizeX(restore_container.getSizeX() + extra.getSizeX());
+                choices_divider.append(row);
             }
 
             choice.updateEngineTextObject();
@@ -712,6 +721,7 @@ class ResolutionDropdownMenu : DropdownMenu{
 }
 
 class DropdownConfigurationBaseClass{
+    IMDivider@ OptionControl(uint index) { return null; }
     string config_name;
     string display_name;
     array<string> config_names;

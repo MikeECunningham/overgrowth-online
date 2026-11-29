@@ -3,10 +3,10 @@
     <Id>og-online-progression</Id>
     <Name>Friendly Progression</Name>
     <Author>Overgrowth Online</Author>
-    <Description>Spend XP between campaign levels, Arena matches or Survival batteries. Fighters recover between stages by default. With shop healing enabled, injured fighters can buy recovery instead. Its price depends on the severity of their injuries. The maximum rises with completed levels, rounds or waves. The host can also enable free upgrades, including recovery, at checkpoints, Arena round ends and Survival battery clears. Each player's Luck affects their chance to get a choice and the value of the four upgrades offered. The host can give individual players committed XP on defeat and let local leaders choose that handicap for their own players. Saves keep handicaps, balances, equipment, Luck and pending choices with their lobby slots. Optional profile progression awards one token for every ten campaign levels cleared, ten Arena matches won or ten Survival batteries survived. Spend tokens on cosmetic or gameplay unlocks from Profiles or a lobby player entry. Gameplay unlocks contributed by the lobby are shared from map start.</Description>
+    <Description>Spend XP between campaign levels, Arena matches or Survival batteries. Shared stat purchases improve each eligible teammate by one rank and cost the sum of their individual prices. Fighters recover between stages by default. With shop healing enabled, injured fighters can buy recovery instead. Its price depends on the severity of their injuries. The maximum rises with completed levels, rounds or waves. The host can also enable free upgrades, including recovery, at checkpoints, Arena round ends and Survival battery clears. In shared mode, humans and companion bots each contribute their Luck toward a single choice for the host. The winning fighter’s Luck weights the four upgrades offered. The host can give individual players committed XP on defeat and let local leaders choose that handicap for their own players. Saves keep handicaps, balances, equipment, Luck and pending choices with their lobby slots. Optional profile progression awards one token for every ten campaign levels cleared, ten Arena matches won or ten Survival batteries survived. Spend tokens on cosmetic or gameplay unlocks from Profiles or a lobby player entry. Gameplay unlocks contributed by the lobby are shared from map start.</Description>
     <Category>Gameplay</Category>
     <Thumbnail>Data/Images/og-online-progression.jpg</Thumbnail>
-    <Version>1.11.0</Version>
+    <Version>1.15.0</Version>
     <SupportedVersion>0.41.36</SupportedVersion>
     <EnabledByDefault>true</EnabledByDefault>
     <SupportsOnline>true</SupportsOnline>
@@ -19,12 +19,12 @@
         <SubProfile id="collection" active_when="meta_progression"/>
         <SubProfile id="upgrades"/>
     </ProfileLayers>
-    <Session feature="progression" network_version="13" save_version="9">
+    <Session feature="progression" network_version="20" save_version="9">
         <Rule key="stat_base" value="16"/>
         <Rule key="stat_linear" value="5"/>
         <Rule key="stat_quadratic" value="2"/>
-        <Rule key="restore_base" value="8"/>
-        <Rule key="restore_per_round" value="2"/>
+        <Rule key="restore_base" value="10"/>
+        <Rule key="restore_per_round" value="2.5"/>
         <Rule key="bounty_rabbit" value="16"/>
         <Rule key="bounty_wolf" value="48"/>
         <Rule key="bounty_dog" value="24"/>
@@ -36,15 +36,15 @@
         <Rule key="checkpoint_xp" value="25"/>
         <Rule key="round_win_xp" value="25"/>
         <Rule key="match_win_xp" value="100"/>
-        <Rule key="weapon_dagger" value="350"/>
-        <Rule key="weapon_sword" value="1200"/>
-        <Rule key="weapon_spear" value="1000"/>
-        <Rule key="weapon_stick" value="450"/>
-        <Rule key="weapon_tool" value="475"/>
-        <Rule key="weapon_machete" value="600"/>
+        <Rule key="weapon_dagger" value="250"/>
+        <Rule key="weapon_stick" value="600"/>
+        <Rule key="weapon_tool" value="650"/>
+        <Rule key="weapon_staff" value="750"/>
+        <Rule key="weapon_machete" value="850"/>
         <Rule key="weapon_hammer" value="1320"/>
-        <Rule key="weapon_staff" value="500"/>
-        <Rule key="weapon_broadsword" value="1480"/>
+        <Rule key="weapon_sword" value="1500"/>
+        <Rule key="weapon_spear" value="1500"/>
+        <Rule key="weapon_broadsword" value="1500"/>
         <Rule key="ai_hardcore" value="1800"/>
         <Rule key="ai_expert" value="3400"/>
         <Rule key="ai_nightmare" value="8600"/>
@@ -62,7 +62,7 @@
             <Choice>Off</Choice>
             <Choice>On</Choice>
         </LobbySetting>
-        <LobbySetting key="progression_free_buffs" label="Free upgrade choice" description="At each new campaign checkpoint, Arena round end or Survival battery clear, each player has a chance to pick one of four free upgrades. Luck improves that chance and the odds of drawing expensive upgrades." default="0" modes="campaign,arena,survival" depends_on="progression">
+        <LobbySetting key="progression_free_buffs" label="Free upgrade choice" description="Roll for a free choice at campaign checkpoints, Arena round ends and Survival battery clears. With shared upgrades, humans and companion bots combine their chances and the host picks once. Luck also improves the odds of expensive upgrades." default="0" modes="campaign,arena,survival" depends_on="progression">
             <Choice>Off</Choice>
             <Choice>On</Choice>
         </LobbySetting>

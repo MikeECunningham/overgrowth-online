@@ -20,6 +20,7 @@
 #include <Objects/itemobject.h>
 #include <Online/char_snapshot.h>
 #include <Online/online.h>
+#include <Online/match_score.h>
 #if ENABLE_STEAMWORKS
 #include <Steam/steamworks.h>
 #include <Steam/steamworks_matchmaking.h>
@@ -382,6 +383,7 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         Json::Reader difficulty_reader;
         difficulty_reader.parse(online->DifficultyHUDSnapshot(), out["difficulty_hud"], false);
         out["difficulty_hud_layout"] = DifficultyHUD::Inspect();
+        out["match_score"] = MatchScore::Inspect();
         out["progression_ui"] = ProgressionUI::Inspect();
         if (UseVulkan()) {
             out["vk_last_trace_gi"] = VkRt::GiTraced();

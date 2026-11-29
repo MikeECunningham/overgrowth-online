@@ -8,7 +8,7 @@ import time
 
 from .campaign_scaling_suite import RENDER_KEYS
 from .newcampaign_local_suite import _ready
-from .scenarios import LEVEL, script_errors
+from .scenarios import script_errors
 
 
 def bot_escort_stealth(ctx):
@@ -58,8 +58,10 @@ def bot_escort_stealth(ctx):
              avatar(guest_bot)["ai_escort_id"] == avatar(guest_human)["id"] and
              avatar(guest_bot).get("duck_amount", 0) > 0.6, label)
 
+    # A challenge map would open its victory menu when the test removes the
+    # last enemy, consuming the guest's crouch input during disengagement.
     code(host, 'LobbyBeginHost();LobbyAddBot();LobbyAddBot();'
-         f'LobbySetSelection("sandbox","","Data/Levels/{LEVEL}",false);LobbySetForceTeams(true);', "menu")
+         'LobbySetSelection("sandbox","","Data/Levels/fight_test.xml",false);LobbySetForceTeams(true);', "menu")
     guest.bridge.call("connect", ip="127.0.0.1:27994")
     wait(lambda: len(rows()) == len(rows(guest)) == 4, "two humans and two escort bots")
     for player in rows():
@@ -163,3 +165,45 @@ def bot_escort_stealth(ctx):
         assert not script_errors(inst), (inst.name, script_errors(inst)[:8])
         assert not inst.bridge.call("nan_scan").get("characters"), inst.name
     return {"passed": True, "metrics": metrics, "notes": []}
+
+
+def survival_bot_defense(ctx):
+    """The last surviving bot can defend itself while investigating its fallen leader."""
+    from .mode_settings_suite import SANDBOX_MAP, _code, _probe
+    from .newcampaign_local_suite import _rows
+
+    host = ctx.instance("surviving_bot", width=640, height=360, keys={**RENDER_KEYS, "mp_port": "27996"})
+    bridge = host.bridge
+    _code(host, f'LobbyBeginHost();LobbyAddBot();LobbySetSelection("survival","","{SANDBOX_MAP}",false);'
+          'LobbySetModeSetting("survival_seed",496646845);LobbyStart();')
+    _ready(host, SANDBOX_MAP)
+    bot = next(p["avatar_id"] for p in _rows(host) if p["bot"])
+    hero = bridge.me()["id"]
+    bridge.wait(lambda: _probe(host, "lobby_escort_player_id", bot) == str(hero), 10, what="bot follows the host")
+    # Isolate the pursuit cue from ordinary sight and hearing while the bot
+    # investigates. Only the raider receives an explicit notice.
+    _code(host, "next_vision_check_time=time+120;listening=false;", bot)
+    damage_time = _probe(host, "last_damaged_time", bot)
+    _code(host, "SetKnockedOut(_dead);Ragdoll(_RGDL_LIMP);", hero)
+    bridge.wait(lambda: _probe(host, "lobby_escort_player_id", bot) == "-1", 10, what="last human fell")
+
+    def wave():
+        return [c for c in bridge.state() if c["enabled"] and "survival_enemies" in c["teams"]]
+
+    raiders = bridge.wait(wave, 20, what="wave approaches the surviving bot")
+    raider = raiders[0]["id"]
+    for other in raiders[1:]:
+        _code(host, "this_mo.static_char=true;", other["id"])
+    _code(host, "combat_allowed=false;chase_allowed=true;", raider)
+    _code(host, f'ReadCharacterID({raider}).ReceiveScriptMessage("notice {bot}");', "level")
+    bridge.wait(lambda: _probe(host, f"goal==_attack && chase_target_id=={bot}", raider) == "true",
+                8, what="raider pursues without striking")
+    bridge.wait(lambda: _probe(host, f"goal==_attack && chase_target_id=={raider}", bot) == "true",
+                4, what="bot engages its pursuer before taking a hit")
+    assert _probe(host, "last_damaged_time", bot) == damage_time
+    _code(host, f'ReadObjectFromID({raider}).SetEnabled(false);DeployDownedSeats(GetPlayerStates());',
+          "level", "level_specific")
+    bridge.wait(lambda: _probe(host, f"goal==_escort && escort_id=={hero} && LobbyEscortHoldFire()", bot) == "true",
+                12, what="bot resumes its quiet escort after the host revives")
+    assert not script_errors(host), script_errors(host)
+    return {"passed": True, "metrics": {"defended_before_hit": True}, "notes": []}

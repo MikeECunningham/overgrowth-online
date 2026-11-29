@@ -3,6 +3,7 @@
 #include <Online/local_profiles.h>
 #include <Online/friendly_progression.h>
 #include <Online/weapon_categories.h>
+#include <Online/weapon_inventory.h>
 #include <Online/session_mods.h>
 #include <Online/armor_protection.h>
 #include <Online/progression_economy.h>
@@ -24,6 +25,7 @@
 #include <random>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 namespace FriendlyProgression {
 
@@ -46,6 +48,10 @@ constexpr RaceTier races[] = {
     {"Dog", "dog", "Data/Characters/dog_soldier.xml", 4.0},
     {"Wolf", "wolf", "Data/Characters/male_wolf.xml", 16.0}
 };
+struct RewardHand {
+    std::vector<std::string> order;
+    int team = 0; // A shared hand follows the winning team even if its roller leaves.
+};
 struct Account {
     Wallet wallet;
     Build build;
@@ -55,7 +61,7 @@ struct Account {
     std::set<std::string> weapons;
     bool handicap = false;
     // Checkpoints may arrive while this player is choosing an earlier hand.
-    std::map<unsigned, std::vector<std::string>> reward_hands;
+    std::map<unsigned, RewardHand> reward_hands;
 };
 struct Team : StatRanks {
     Wallet wallet;
@@ -319,9 +325,15 @@ Json::Value PlayerStats(const PlayerState& player) {
     stats["fall_resistance_rank"] = build.fall_resistance;
     stats["fall_resistance"] = 1.0f - FallDamageMultiplier(build.fall_resistance);
     stats["stealth_passive_rank"] = build.stealth_passive; stats["stealth_active_rank"] = build.stealth_active;
-    if (!player.is_bot && FreeBuffs()) {
+    if (FreeBuffs()) {
         stats["luck_rank"] = build.luck;
         stats["reward_chance"] = FreeRewardChance(build.luck);
+        if (Shared()) {
+            double miss = 1.0;
+            for (const auto& entry : Net()->online_session->player_states)
+                if (entry.second.connected || entry.second.is_bot) miss *= 1.0 - FreeRewardChance(GetBuild(entry.first).luck);
+            stats["shared_reward_chance"] = 1.0 - miss;
+        }
     }
     stats["passive_range"] = StealthRangeMultiplier(build.stealth_passive);
     stats["active_range"] = StealthRangeMultiplier(build.stealth_active);
@@ -340,7 +352,20 @@ Json::Value PlayerStats(const PlayerState& player) {
     stats["armor_rating"] = run.open && std::any_of(armor.begin(), armor.end(), [](int tier) { return tier > 0; }) ?
         ArmorProtection::Rating(armor) : Net()->WornArmorRating(player.object_id);
     stats["armor_reduction"] = 1.0 - 1.0 / (1.0 + stats["armor_rating"].asDouble());
-    stats["armor_mode"] = config["armor_localized"].toNumber<int>();
+    const bool regional_rules = actor && actor->HasFunction("float ArmorImpactFactor()");
+    const bool metal = actor && actor->ASHasVar("g_wearing_metal_armor") && actor->ASGetBoolVar("g_wearing_metal_armor");
+    const int mode = regional_rules ? config["armor_localized"].toNumber<int>() : 0;
+    stats["armor_mode"] = mode;
+    int authored = regional_rules ? Net()->AuthoredArmorRegions(player.object_id) : 0;
+    int generated = 0;
+    if (regional_rules) {
+        for (const char* key : {"campaign_armor_regions","progression_armor_regions"})
+            if (actor->ASHasVar(key)) generated |= actor->ASGetIntVar(key);
+        if (run.open) for (unsigned i = 0; i < build.armor.size(); ++i)
+            if (build.armor[i]) generated |= 1 << i;
+    }
+    stats["armor_whole_body"] = mode == 0 ? metal || generated != 0 : mode == 1 && metal && !authored;
+    stats["armor_regions"] = mode == 1 ? authored | generated : 0;
     stats["armor"] = Json::Value(Json::arrayValue);
     for (int tier : armor) stats["armor"].append(tier);
     cache.second = stats;
@@ -427,6 +452,24 @@ struct Offer {
     int full_cost = 0;
     int heal_quote = 0;
     int next_race = -1;
+    std::vector<ID> stat_recipients;
+    int tier_owned = 0, tier_total = 0;
+};
+// Count the same fighters that determine the next tier. A zero next tier
+// means this fighter has completed the track and already owns every tier.
+struct TeamTier {
+    int next = 0, missing = 0, total = 0;
+    ID recipient = invalid;
+    void Add(ID id, int next_tier) {
+        ++total;
+        if (!next_tier) return;
+        if (!next || next_tier < next) {
+            next = next_tier;
+            recipient = id;
+            missing = 0;
+        }
+        if (next_tier == next) ++missing;
+    }
 };
 std::string TierKey(const std::string& id, int tier) {
     return id + ":" + std::to_string(tier);
@@ -440,6 +483,19 @@ std::string RewardKey(const Offer& offer) {
 int WeaponPrice(const WeaponCategories::Category& weapon) {
     return static_cast<int>(Rule(std::string("weapon_") + weapon.price_family));
 }
+bool ShopIssued(ItemObject& item) {
+    const auto* params = item.GetScriptParams();
+    return params->HasParam("Progression Issued Weapon") || params->HasParam("Progression Issued To Slot");
+}
+void RemoveSoldWeapon(ItemObject& item, const WeaponCategories::Skin& skin) {
+    const int id = item.GetID();
+    if (!item.exclude_from_save) {
+        // Authored weapons return with the same ID on a cold load.
+        run.sold_authored[Net()->GetOriginalID(id)] = WeaponCategories::OldItemPath(skin.id) == item.obj_file
+            ? skin.id : item.obj_file;
+    }
+    Engine::Instance()->GetSceneGraph()->map_editor->DeleteID(id);
+}
 // An inventory action names the item as well as its socket, so a stale click
 // cannot sell a replacement after a throw, pickup, or a second sale.
 struct CarriedWeapon {
@@ -448,59 +504,86 @@ struct CarriedWeapon {
     const WeaponCategories::Skin* skin = nullptr;
     std::string key;
 };
-CarriedWeapon Carried(const PlayerState& player, int slot) {
-    auto* actor = Actor(player.object_id);
-    if (!actor || !actor->as_context || !actor->ASHasVar("weapon_slots")) return {};
-    const int id = actor->ASGetArrayIntVar("weapon_slots", slot);
-    SceneGraph* scene = Engine::Instance()->GetSceneGraph();
-    if (id < 0 || !scene || !scene->DoesObjectWithIdExist(id)) return {};
-    auto* object = scene->GetObjectFromID(id);
-    if (!object || !object->enabled_ || object->GetType() != _item_object) return {};
-    auto* item = static_cast<ItemObject*>(object);
+CarriedWeapon Carried(const PlayerState& player, const WeaponInventory& inventory, int slot) {
+    auto* item = inventory.slots[slot];
+    if (!item) return {};
     CarriedWeapon result;
     result.item = item;
     result.catalog = WeaponCategories::ForItem(item->obj_file, &result.skin);
-    if (result.catalog)
-        result.key = "sell_" + std::to_string(slot) + "_" + std::to_string(Net()->GetOriginalID(id)) + "_" + result.catalog->id;
+    if (result.catalog && !ShopIssued(*item) && item->HeldByWhom() == player.object_id)
+        result.key = "sell_" + std::to_string(slot) + "_" + std::to_string(Net()->GetOriginalID(item->GetID())) + "_" + result.catalog->id;
     return result;
 }
 bool Sell(const PlayerState& buyer, const PlayerState& subject, const std::string& key) {
+    if (key.empty()) return false;
+    auto* actor = Actor(subject.object_id);
+    const WeaponInventory inventory(Engine::Instance()->GetSceneGraph(), actor);
     for (int slot = 0; slot < 4; ++slot) {
-        const auto held = Carried(subject, slot);
-        if (!held.catalog || held.key != key || held.item->HeldByWhom() != subject.object_id) continue;
-        auto* actor = Actor(subject.object_id);
+        const auto held = Carried(subject, inventory, slot);
+        if (held.key != key) continue;
         const int id = held.item->GetID();
-        // Returning shop-issued gear relinquishes its unlock. Selling a pickup
-        // with the same model leaves independently purchased gear intact.
-        auto* params = held.item->GetScriptParams();
-        if (params->HasParam("Progression Issued Weapon")) {
-            ID owner = invalid;
-            if (params->HasParam("Progression Issued To Slot"))
-                owner = static_cast<ID>(params->ASGetInt("Progression Issued To Slot"));
-            else {
-                PlayerState seat;
-                if (Net()->TryGetPlayerState(seat,params->ASGetInt("Progression Issued Weapon"))) owner = seat.player_id;
-            }
-            auto issued = run.players.find(owner);
-            if (issued != run.players.end()) {
-                auto& account = issued->second;
-                account.weapons.erase(held.catalog->id);
-                if (account.build.offhand_weapon == held.catalog->id) account.build.offhand_weapon.clear();
-                if (account.build.main_weapon == held.catalog->id) account.build.main_weapon.clear();
-            }
-        } else if (!held.item->exclude_from_save) {
-            // Authored map items return with their original IDs on a cold load.
-            run.sold_authored[Net()->GetOriginalID(id)] = WeaponCategories::OldItemPath(held.skin->id) == held.item->obj_file
-                ? held.skin->id : held.item->obj_file;
-        }
         actor->NetworkDetachItem(id);
         actor->Execute("NotifyItemDetach(" + std::to_string(id) + ");");
         Net()->Send<OnlineMessages::AttachToMessage>(actor->GetID(), id, 0, false, false, nullptr, vec3(1), 0, true);
-        Engine::Instance()->GetSceneGraph()->map_editor->DeleteID(id);
-        Balance(buyer).Earn(WeaponPrice(*held.catalog), true);
+        RemoveSoldWeapon(*held.item, *held.skin);
+        Balance(buyer).Earn(WeaponPrice(*held.catalog) * .5, true);
         return true;
     }
     return false;
+}
+struct WeaponRecipient {
+    ID id;
+    bool present, main, dagger, free_belt;
+    int free_hands;
+
+    auto Priority(const WeaponCategories::Category& weapon) const {
+        const bool fits = free_hands >= weapon.grip_hands || (free_belt && weapon.can_sheathe);
+        return std::make_tuple(!present, !fits, main || dagger, weapon.offhand ? dagger : main, -free_hands);
+    }
+};
+struct FloorSale {
+    int count = 0;
+    double price = 0;
+};
+const WeaponCategories::Category* FloorWeapon(ItemObject& item, const WeaponCategories::Skin** skin = nullptr) {
+    if (!item.enabled_ || !item.item_ref().valid() || item.item_ref()->GetItemType() != _weapon ||
+        item.IsHeld() || item.StuckInWhom() >= 0 || item.IsInFlight() || ShopIssued(item)) return nullptr;
+    return WeaponCategories::ForItem(item.obj_file, skin);
+}
+FloorSale FloorTrash(bool sell = false) {
+    FloorSale sale;
+    auto* scene = Engine::Instance()->GetSceneGraph();
+    if (!scene || !scene->map_editor) return sale;
+    std::vector<ObjectID> items;
+    for (auto* object : scene->item_objects_) {
+        auto& item = *static_cast<ItemObject*>(object);
+        if (sell) {
+            items.push_back(item.GetID());
+        } else if (const auto* category = FloorWeapon(item)) {
+            ++sale.count;
+            sale.price += WeaponPrice(*category);
+        }
+    }
+    // Deletion mutates item_objects_. Resolve each candidate again before paying for it.
+    for (ObjectID id : items) {
+        auto* obj = scene->DoesObjectWithIdExist(id) ? scene->GetObjectFromID(id) : nullptr;
+        if (!obj || obj->GetType() != _item_object) continue;
+        auto& item = *static_cast<ItemObject*>(obj);
+        const WeaponCategories::Skin* skin = nullptr;
+        if (const auto* category = FloorWeapon(item, &skin)) {
+            ++sale.count;
+            sale.price += WeaponPrice(*category);
+            RemoveSoldWeapon(item, *skin);
+        }
+    }
+    sale.price /= 10.;
+    return sale;
+}
+bool SellFloorTrash(const PlayerState& host) {
+    const auto sale = FloorTrash(true);
+    if (!sale.count) return false;
+    Balance(host).Earn(sale.price, true);
+    return true;
 }
 struct ShopStat {
     const char* key;
@@ -530,11 +613,37 @@ bool CanTarget(const PlayerState& buyer, const PlayerState* subject) {
     if (Shared() && Net()->IsLobbyHost(buyer.player_id)) return true;
     return ShopTeam(buyer) == ShopTeam(*subject) && (subject->is_bot || buyer.player_id == subject->player_id);
 }
-std::vector<ID> Rotation(int team, bool include_bots = false) {
-    auto list = Members(team, include_bots);
+std::vector<ID> Rotation(int team) {
+    auto list = Members(team, true);
     const auto start = std::upper_bound(list.begin(), list.end(), run.teams[team].last_recipient);
     std::rotate(list.begin(), start, list.end());
+    std::stable_partition(list.begin(),list.end(),[](ID id){ return !Seat(id)->is_bot; });
     return list;
+}
+int HealCeiling(unsigned rounds) {
+    return static_cast<int>(Bound(std::round(Rule("restore_base") + Rule("restore_per_round") * rounds), 1., 50000000.));
+}
+int InjuryPrice(const MovementObject::HealthRestoreState& injury, int ceiling) {
+    return injury.Injured() ? std::max(1, static_cast<int>(std::lround(ceiling * static_cast<double>(injury.damage)))) : 0;
+}
+int HealPrice(ID id, int ceiling) {
+    const auto* seat = Seat(id);
+    auto* actor = seat ? Actor(seat->object_id) : nullptr;
+    return actor && !pending_restores.count(id) ? InjuryPrice(actor->GetHealthRestoreState(), ceiling) : 0;
+}
+std::vector<ID> HealingTeam(const PlayerState& payer) {
+    std::vector<ID> members;
+    auto* self = Actor(payer.object_id);
+    if (!self) return members;
+    members.push_back(payer.player_id);
+    for (const auto& entry : Net()->online_session->player_states) {
+        const auto& seat = entry.second;
+        if (entry.first == payer.player_id || (!seat.connected && !seat.is_bot)) continue;
+        auto* ally = Actor(seat.object_id);
+        if (ally && self->ASOnSameTeam(ally)) members.push_back(entry.first);
+    }
+    std::sort(members.begin()+1, members.end());
+    return members;
 }
 std::vector<Offer> Catalog(const PlayerState& buyer, const PlayerState& target, bool free_choice = false) {
     std::vector<Offer> offers;
@@ -542,33 +651,52 @@ std::vector<Offer> Catalog(const PlayerState& buyer, const PlayerState& target, 
     int team_id = ShopTeam(buyer);
     auto& team = run.teams[team_id];
     const bool shared = Shared();
-    Build build = GetBuild(target.player_id);
-    std::vector<ID> choices = shared && !target.is_bot ? Rotation(team_id) : std::vector<ID>{target.player_id};
-    auto offer = [&](std::string id, std::string label, std::string desc, double cost, int rarity, ID recipient) {
+    const std::vector<ID> choices = shared ? Rotation(team_id) : std::vector<ID>{target.player_id};
+    auto offer = [&](std::string id, std::string label, std::string desc, double cost, int rarity, ID recipient,
+                     int owned = 0, int total = 0) {
         offers.push_back({id, label, desc, cost, rarity, recipient});
-    };
-    if (!target.is_bot) {
-        for (const auto& stat : shop_stats) {
-            if (stat.rank == &StatRanks::luck && !FreeBuffs()) continue;
-            const int rank = build.*stat.rank;
-            if (rank >= kMaxRank) continue;
-            std::ostringstream detail;
-            const auto benefit = stat.rank == &StatRanks::fall_resistance ? 1.0 - FallDamageMultiplier(rank + 1) : stat.gains.Next(rank);
-            detail << stat.prefix << std::round(benefit * 10000) / 100 << stat.benefit;
-            if (shared) detail << " for " << target.playername << ". Each human teammate gains a rank";
-            detail << ".";
-            offer(stat.key, stat.label, detail.str(), UpgradePrice(rank), 0, target.player_id);
+        if (shared && total > 1) {
+            offers.back().tier_owned = owned;
+            offers.back().tier_total = total;
         }
+    };
+    for (const auto& stat : shop_stats) {
+        if (stat.rank == &StatRanks::luck && !FreeBuffs()) continue;
+        std::vector<ID> eligible;
+        int low = kMaxRank, high = 0;
+        double cost = 0;
+        for (ID id : choices) {
+            const int rank = GetBuild(id).*stat.rank;
+            if (rank >= kMaxRank) continue;
+            low = std::min(low, rank);
+            high = std::max(high, rank);
+            eligible.push_back(id);
+            cost += UpgradePrice(rank);
+        }
+        if (eligible.empty()) continue;
+        auto percent = [&](int rank) {
+            const double benefit = stat.rank == &StatRanks::fall_resistance ?
+                1.0 - FallDamageMultiplier(rank + 1) : stat.gains.Next(rank);
+            return std::round(benefit * 10000) / 100;
+        };
+        const auto first = percent(low), last = percent(high);
+        std::ostringstream detail;
+        detail << stat.prefix << std::min(first,last);
+        if (first != last) detail << "–" << std::max(first,last);
+        detail << stat.benefit;
+        if (shared) detail << " for " << eligible.size() << (eligible.size() == 1 ? " teammate" : " teammates");
+        detail << ".";
+        offer(stat.key, stat.label, detail.str(), free_choice ? cost / eligible.size() : cost, 0, eligible.front());
+        offers.back().stat_recipients = std::move(eligible);
     }
     // Prefer the first injured teammate in rotation. A healthy player can
     // still see the round's price ceiling in the paid shop.
     const unsigned rounds = free_choice ? 0 : run.completed_rounds;
-    const int full_cost = static_cast<int>(Bound(std::round(Rule("restore_base") +
-                                                            Rule("restore_per_round") * rounds), 1.0, 50000000.0));
+    const int full_cost = HealCeiling(rounds);
     const PlayerState* heal_recipient = nullptr;
     int heal_cost = 0;
     for (ID id : choices) {
-        if ((free_choice && id != target.player_id) || pending_restores.count(id)) continue;
+        if (pending_restores.count(id)) continue;
         const auto* seat = Seat(id);
         auto* character = seat ? Actor(seat->object_id) : nullptr;
         if (!character) continue;
@@ -576,7 +704,7 @@ std::vector<Offer> Catalog(const PlayerState& buyer, const PlayerState& target, 
         if (!state.available) continue;
         if (state.Injured()) {
             heal_recipient = seat;
-            heal_cost = std::max(1, static_cast<int>(std::lround(full_cost * static_cast<double>(state.damage))));
+            heal_cost = InjuryPrice(state,full_cost);
             break;
         }
         if (!free_choice && !heal_recipient) heal_recipient = seat;
@@ -596,53 +724,68 @@ std::vector<Offer> Catalog(const PlayerState& buyer, const PlayerState& target, 
                                    "% of their injuries.";
         }
     }
-    // Rotation breaks ties within the lowest remaining human tier. A targeted
-    // companion has its own purchase path even when the party shares a wallet.
-    int lowest = 4;
-    ID race_recipient = invalid;
+    // At equal tiers, rotation serves the remaining humans before companions.
+    TeamTier race_tier;
     for (ID id : choices) {
         const int race = HighestRace(*Seat(id));
-        if (race >= 0 && race < lowest) {
-            lowest = race;
-            race_recipient = id;
-        }
+        if (race >= 0) race_tier.Add(id, race < 4 ? race + 1 : 0);
     }
-    if (race_recipient != invalid) {
-        const auto& next = races[lowest + 1];
-        offer("race_upgrade", std::string(races[lowest].name) + " to " + next.name,
-              "Upgrade " + Seat(race_recipient)->playername + " to " + next.name + ".",
-              std::round(Rule("recruit_base") * next.recruit_price_multiplier), lowest + 1, race_recipient);
-        offers.back().next_race = lowest + 1;
+    if (race_tier.next) {
+        const auto& next = races[race_tier.next];
+        offer("race_upgrade", std::string(races[race_tier.next-1].name) + " to " + next.name,
+              "Upgrade " + Seat(race_tier.recipient)->playername + " to " + next.name + ".",
+              std::round(Rule("recruit_base") * next.recruit_price_multiplier), race_tier.next, race_tier.recipient,
+              race_tier.total - race_tier.missing, race_tier.total);
+        offers.back().next_race = race_tier.next;
     }
-    const auto armor_choices = shared ? Rotation(team_id, true) : std::vector<ID>{target.player_id};
     for (unsigned i : {3u, 4u, 7u, 8u, 5u, 6u, 2u, 1u, 0u}) {
-        int shared_material = ArmorProtection::Grey + 1;
-        if (shared) for (ID id : armor_choices) {
-            const int next = ArmorProtection::NextShopMaterial(i, run.players[id].build.armor[i]);
-            if (next) shared_material = std::min(shared_material, next);
+        TeamTier armor;
+        for (ID id : choices) armor.Add(id, ArmorProtection::NextShopMaterial(i, run.players[id].build.armor[i]));
+        if (!armor.next) continue;
+        const std::string material = ArmorProtection::MaterialName(armor.next);
+        offer("armor_" + std::to_string(i), material + " / " + regions[i], material + " for " + Seat(armor.recipient)->playername,
+              ArmorPrice(i, armor.next), armor.next, armor.recipient, armor.total - armor.missing, armor.total);
+        offers.back().armor_material = armor.next;
+    }
+    std::vector<WeaponRecipient> recipients;
+    for (ID id : choices) {
+        const auto& build = run.players[id].build;
+        auto* character = Actor(Seat(id)->object_id);
+        const WeaponInventory inventory(Engine::Instance()->GetSceneGraph(), character);
+        WeaponRecipient recipient{id, character && character->enabled_, !build.main_weapon.empty(),
+                                  !build.offhand_weapon.empty(), !inventory.slots[2] || !inventory.slots[3], inventory.FreeHands()};
+        for (auto* item : inventory.slots) {
+            if (!item || item->item_ref()->GetItemType() != _weapon) continue;
+            const auto* category = WeaponCategories::ForItem(item->obj_file);
+            const bool dagger = category ? category->offhand : item->item_ref()->GetLabel() == "knife";
+            (dagger ? recipient.dagger : recipient.main) = true;
         }
-        for (ID id : armor_choices) {
-            const int material = ArmorProtection::NextShopMaterial(i, run.players[id].build.armor[i]);
-            if (!material || (shared && material != shared_material)) continue;
-            offer("armor_" + std::to_string(i), std::string(ArmorProtection::MaterialName(material)) + " / " + regions[i],
-                  std::string(ArmorProtection::MaterialName(material)) + " for " + Seat(id)->playername,
-                  ArmorPrice(i, material), material, id);
-            offers.back().armor_material = material;
-            break;
-        }
+        recipients.push_back(recipient);
     }
     for (const auto& weapon : WeaponCategories::Catalog()) {
-        for (ID id : choices) {
-            if (run.players[id].weapons.count(weapon.id)) continue;
-            offer(weapon.id, weapon.label, "Unlock for " + Seat(id)->playername,
-                  WeaponPrice(weapon), weapon.rarity, id);
-            break;
+        const WeaponRecipient* next = nullptr;
+        int owned = 0;
+        for (const auto& recipient : recipients) {
+            if (run.players[recipient.id].weapons.count(weapon.id)) ++owned;
+            else if (!next || recipient.Priority(weapon) < next->Priority(weapon)) next = &recipient;
         }
+        if (next) offer(weapon.id, weapon.label, "Unlock for " + Seat(next->id)->playername,
+                        WeaponPrice(weapon), weapon.rarity, next->id, owned, static_cast<int>(recipients.size()));
     }
-    if (target.is_bot) {
+    TeamTier bots;
+    for (ID id : choices) {
+        if (!Seat(id)->is_bot) continue;
+        const int rank = GetBuild(id).ai;
+        bots.Add(id, rank < 3 ? rank + 1 : 0);
+    }
+    if (bots.next) {
+        const int training = bots.next - 1;
         static const char* const prices[] = {"ai_hardcore", "ai_expert", "ai_nightmare"};
-        if (build.ai < 3) offer("ai", training_names[build.ai], build.ai == 2 ? "Earns XP and trains its own stats between fights." : "Train this ally.", static_cast<int>(Rule(prices[build.ai])), build.ai + 2, target.player_id);
-    } else if (!choices.empty() && Net()->HasSpaceForLobbySlot()) {
+        offer("ai", training_names[training], "Train " + Seat(bots.recipient)->playername +
+              (training == 2 ? " to earn XP and train its own stats." : "."), Rule(prices[training]), training + 2, bots.recipient,
+              bots.total - bots.missing, bots.total);
+    }
+    if ((shared || !target.is_bot) && !choices.empty() && Net()->HasSpaceForLobbySlot()) {
         offer("recruit","Recruit an ally","A new ally with Casual AI.", RecruitPrice(team.recruits, Rule("recruit_base"), Rule("recruit_growth")), 4, choices.front());
     }
     if (run.restrict_upgrades) {
@@ -652,10 +795,16 @@ std::vector<Offer> Catalog(const PlayerState& buyer, const PlayerState& target, 
     }
     return offers;
 }
+void ConsumeReward(ID owner, unsigned generation) {
+    for (auto& account : run.players) {
+        if (account.first != owner && !Shared()) continue;
+        auto& hands = account.second.reward_hands;
+        hands.erase(hands.begin(), hands.upper_bound(generation));
+    }
+}
 void CommitRestore(ID recipient, const PendingRestore& restore) {
     if (restore.hand) {
-        auto& hands = run.players[restore.buyer].reward_hands;
-        hands.erase(hands.begin(), hands.upper_bound(restore.hand));
+        ConsumeReward(restore.buyer, restore.hand);
     } else {
         Wallet& wallet = restore.team_wallet ? run.teams[restore.team_wallet].wallet : run.players[restore.buyer].wallet;
         wallet.Earn(-restore.cost, true);
@@ -668,11 +817,11 @@ void CommitRestore(ID recipient, const PendingRestore& restore) {
     }
 }
 
-bool GrantRestore(const PlayerState& buyer, const PlayerState& target, const Offer& offer, unsigned hand) {
+bool GrantRestore(const PlayerState& buyer, const PlayerState& target, const Offer& offer, unsigned hand, ID hand_owner = invalid) {
     const auto* seat = Seat(offer.recipient);
     auto* character = seat ? Actor(seat->object_id) : nullptr;
     if (!character) return false;
-    const PendingRestore receipt = {buyer.player_id, Shared() ? ShopTeam(buyer) : 0, seat->object_id,
+    const PendingRestore receipt = {hand_owner == invalid ? buyer.player_id : hand_owner, Shared() ? ShopTeam(buyer) : 0, seat->object_id,
                                     hand ? 0 : offer.cost, hand, !character->net_restore_phase, Shared() && !target.is_bot};
     const float fraction = hand ? 1.0f : static_cast<float>(offer.cost / offer.heal_quote);
     if (!Net()->ProgressionRestoreHealth(offer.recipient, fraction)) return false;
@@ -682,6 +831,52 @@ bool GrantRestore(const PlayerState& buyer, const PlayerState& target, const Off
         CommitRestore(offer.recipient, receipt);
     } else return false;
     return true;
+}
+
+// Find the highest common health level the balance can reach. Quoted prices
+// are rounded per fighter, so the same health gain can have a different cost.
+bool HealMembers(const PlayerState& payer, const std::vector<ID>& team, ID target) {
+    struct Injury { Offer heal; double missing; };
+    std::vector<Injury> injuries;
+    const int ceiling = HealCeiling(run.completed_rounds);
+    double total = 0;
+    for (ID id : team) {
+        if ((target != invalid && target != id) || pending_restores.count(id)) continue;
+        auto* character = Actor(Seat(id)->object_id);
+        if (!character) continue;
+        const auto state = character->GetHealthRestoreState();
+        if (!state.Injured()) continue;
+        Offer heal;
+        heal.recipient = id;
+        heal.heal_quote = InjuryPrice(state,ceiling);
+        total += heal.heal_quote;
+        injuries.push_back({heal,state.damage});
+    }
+    double funds = std::min(total,Spendable(payer));
+    if (funds <= 0) return false;
+    std::sort(injuries.begin(),injuries.end(),[](const Injury& a,const Injury& b){ return a.missing > b.missing; });
+    double level = injuries.front().missing;
+    double rate = 0;
+    double wound_cost = 0;
+    for (size_t i = 0; i < injuries.size(); ++i) {
+        const auto& injury = injuries[i];
+        if (injury.missing == 0) { wound_cost += injury.heal.heal_quote; continue; }
+        rate += injury.heal.heal_quote / injury.missing;
+        const double next = i+1 < injuries.size() ? injuries[i+1].missing : 0;
+        const double step = (level-next)*rate;
+        if (funds < step) { level -= funds/rate; funds = 0; break; }
+        funds -= step;
+        level = next;
+    }
+    bool healed = false;
+    for (auto& injury : injuries) {
+        const double fraction = injury.missing > 0 ? std::max(0.,1.-level/injury.missing)
+                                                   : wound_cost > 0 ? std::min(1.,funds/wound_cost) : 0.;
+        auto& heal = injury.heal;
+        heal.cost = std::min(Spendable(payer),heal.heal_quote*fraction);
+        if (heal.cost > 0 && GrantRestore(payer,*Seat(heal.recipient),heal,0)) healed = true;
+    }
+    return healed;
 }
 
 void FinishRemoteRestores() {
@@ -701,15 +896,14 @@ void FinishRemoteRestores() {
     }
 }
 
-bool GrantOffer(const PlayerState& buyer, const PlayerState& target, const Offer& offer) {
+bool GrantOffer(const PlayerState& buyer, const Offer& offer) {
     const auto& key = offer.id;
     const int team_id = ShopTeam(buyer);
     auto& team = run.teams[team_id];
     auto& account = run.players[offer.recipient];
     const auto* stat = Stat(key);
     if (stat) {
-        StatRanks& ranks = Shared() ? static_cast<StatRanks&>(team) : static_cast<StatRanks&>(account.build);
-        ++(ranks.*stat->rank);
+        for (ID id : offer.stat_recipients) ++(run.players[id].build.*stat->rank);
         stats_cache.clear();
         return true;
     }
@@ -718,7 +912,7 @@ bool GrantOffer(const PlayerState& buyer, const PlayerState& target, const Offer
         account.race = offer.next_race;
         account.equipped_race = -1;
     } else if (key == "recruit") {
-        ID bot = Net()->AddLobbyBot("", Net()->LobbyHostPlayerID());
+        ID bot = Net()->AddLobbyBot("", Net()->LobbyHostPlayerID(), Net()->IsSurvivalMode() ? BotDifficulty::Mode : BotDifficulty::Casual);
         if (bot == invalid) return false;
         // The recruit belongs to the recipient's lobby team, including when
         // mode-managed teams temporarily share the same campaign party.
@@ -728,7 +922,7 @@ bool GrantOffer(const PlayerState& buyer, const PlayerState& target, const Offer
         build.recruited = build.trained = true;
         ++team.recruits;
     } else if (key == "ai") {
-        ++account.build.ai;
+        account.build.ai = GetBuild(offer.recipient).ai + 1;
         account.build.trained = true;
     } else if (const auto* weapon = WeaponCategories::Find(key)) {
         Net()->ProgressionWeaponAwarded(offer.recipient, weapon->offhand);
@@ -738,7 +932,7 @@ bool GrantOffer(const PlayerState& buyer, const PlayerState& target, const Offer
         const unsigned region = static_cast<unsigned>(key.back() - '0'); // key came from the catalog
         account.build.armor[region] = offer.armor_material;
     }
-    if (Shared() && (!target.is_bot || offer.armor_material)) team.last_recipient = offer.recipient;
+    if (Shared()) team.last_recipient = offer.recipient;
     stats_cache.clear();
     return true;
 }
@@ -747,7 +941,7 @@ bool Buy(const PlayerState& buyer, const PlayerState& target, const std::string&
     const auto it = std::find_if(offers.begin(), offers.end(), [&](const Offer& offer) { return offer.id == key; });
     if (it == offers.end() || Spendable(buyer) < it->cost) return false;
     if (key == "restore_health") return it->cost > 0 && GrantRestore(buyer, target, *it, 0);
-    if (!GrantOffer(buyer, target, *it)) return false;
+    if (!GrantOffer(buyer, *it)) return false;
     if (Shared()) {
         ++run.purchase_serial;
         run.purchase_key = key;
@@ -759,6 +953,7 @@ bool Buy(const PlayerState& buyer, const PlayerState& target, const std::string&
 
 std::vector<Offer> RewardPool(const PlayerState& buyer) {
     auto pool = Catalog(buyer, buyer, true);
+    if (Shared() || buyer.is_bot) return pool;
     for (ID member : Members(ShopTeam(buyer), true)) {
         const auto& ally = *Seat(member);
         if (!ally.is_bot || GetBuild(member).ai >= 3) continue;
@@ -773,71 +968,112 @@ std::vector<Offer> RewardPool(const PlayerState& buyer) {
     return pool;
 }
 
-void RollReward(const PlayerState& buyer) {
-    static std::mt19937 random(std::random_device{}());
-    const int luck = GetBuild(buyer.player_id).luck;
-    if (!std::bernoulli_distribution(FreeRewardChance(luck))(random)) return;
-    const double budget = FreeRewardBudget(luck, Rule("recruit_base"));
+void DealReward(const PlayerState& roller, std::mt19937& random) {
+    const bool shared = Shared();
+    const bool automatic = roller.is_bot && !shared;
+    const double budget = FreeRewardBudget(GetBuild(roller.player_id).luck, Rule("recruit_base"));
+    const auto pool = RewardPool(roller);
     std::vector<std::pair<double, std::string>> order;
-    for (const auto& offer : RewardPool(buyer)) {
+    for (const auto& offer : pool) {
+        if (automatic && !Stat(offer.id)) continue;
+        // The four smallest draws form a weighted sample without replacement.
         const double weight = FreeRewardWeight(offer.cost, budget);
-        // Each candidate races once at its own rate: the four smallest draws
-        // are a weighted sample without replacement. The rest serve as backups.
         order.emplace_back(std::exponential_distribution<double>(weight)(random), RewardKey(offer));
     }
+    if (order.empty()) return;
     std::sort(order.begin(), order.end());
-    if (!order.empty()) {
-        auto& hand = run.players[buyer.player_id].reward_hands[run.reward_generation];
-        for (const auto& entry : order) hand.push_back(entry.second);
+    if (automatic) {
+        for (const auto& offer : pool) if (RewardKey(offer) == order.front().second) {
+            GrantOffer(roller, offer);
+            break;
+        }
+        return;
     }
+    const ID owner = shared ? Net()->LobbyHostPlayerID() : roller.player_id;
+    auto& hand = run.players[owner].reward_hands[run.reward_generation];
+    if (shared) hand.team = ShopTeam(roller);
+    for (const auto& entry : order) hand.order.push_back(entry.second);
 }
+
 void RollCheckpointRewards(const std::set<int>* participants = nullptr) {
     if (!FreeBuffs() || run.reward_generation == UINT32_MAX) return;
     ++run.reward_generation;
+    static std::mt19937 random(std::random_device{}());
+    const bool shared = Shared();
+    std::vector<const PlayerState*> winners;
     for (const auto& entry : Net()->online_session->player_states) {
-        const auto& p = entry.second;
-        if (p.connected && !p.is_bot && (!participants || participants->count(p.object_id))) RollReward(p);
+        const auto& seat = entry.second;
+        if ((!seat.connected && !seat.is_bot) || (participants && !participants->count(seat.object_id))) continue;
+        if (!std::bernoulli_distribution(FreeRewardChance(GetBuild(seat.player_id).luck))(random)) continue;
+        if (shared) winners.push_back(&seat);
+        else DealReward(seat, random);
     }
+    // P(any success) = 1 - product(1 - p). Pick one successful fighter
+    // without roster-order bias; only that fighter's Luck weights the cards.
+    if (!winners.empty()) DealReward(*winners[std::uniform_int_distribution<size_t>(0, winners.size() - 1)(random)], random);
     dirty = true;
 }
-std::vector<Offer> RewardCards(const PlayerState& buyer, unsigned& generation) {
+
+std::vector<Offer> RewardCards(const PlayerState& buyer, unsigned& generation, ID* hand_owner = nullptr) {
     generation = 0;
-    const auto& hands = run.players[buyer.player_id].reward_hands;
     std::vector<Offer> cards;
-    if (!FreeBuffs() || hands.empty()) return cards;
-    const auto pool = RewardPool(buyer);
-    auto find = [&](const std::string& wanted) {
-        return std::find_if(pool.begin(), pool.end(), [&](const Offer& o) { return RewardKey(o) == wanted; });
+    const bool shared = Shared();
+    if (!FreeBuffs() || (shared && !Net()->IsLobbyHost(buyer.player_id))) return cards;
+    auto consider = [&](ID owner, const Account& account) {
+        for (const auto& entry : account.reward_hands) {
+            if (generation && entry.first >= generation) break;
+            const auto& hand = entry.second;
+            const PlayerState* subject = Seat(owner);
+            if (hand.team) {
+                if (!shared) continue;
+                subject = &buyer;
+                if (hand.team != ShopTeam(buyer)) {
+                    const auto team = Members(hand.team, true);
+                    subject = team.empty() ? nullptr : Seat(team.front());
+                }
+            }
+            if (!subject || (!subject->connected && !subject->is_bot)) continue;
+            const auto pool = RewardPool(*subject);
+            std::vector<Offer> available;
+            for (const auto& key : hand.order) {
+                const auto item = std::find_if(pool.begin(), pool.end(), [&](const Offer& o) { return RewardKey(o) == key; });
+                if (item != pool.end()) available.push_back(*item);
+                if (available.size() == 4) break;
+            }
+            if (!available.empty()) {
+                cards = std::move(available);
+                generation = entry.first;
+                if (hand_owner) *hand_owner = owner;
+                break;
+            }
+        }
     };
-    for (const auto& hand : hands) {
-        for (const auto& key : hand.second) {
-            const auto item = find(key);
-            if (item != pool.end()) cards.push_back(*item);
-            if (cards.size() == 4) break;
-        }
-        if (!cards.empty()) {
-            generation = hand.first;
-            break;
-        }
+    if (shared) {
+        // Also lets the current host pick hands saved under an earlier host
+        // or by a version that rolled separately for every slot.
+        for (const auto& player : run.players) consider(player.first, player.second);
+    } else {
+        const auto player = run.players.find(buyer.player_id);
+        if (player != run.players.end()) consider(player->first, player->second);
     }
     return cards;
 }
-bool ClaimReward(const PlayerState& buyer, const Offer& offer, unsigned generation) {
-    const auto pending = pending_restores.find(buyer.player_id);
-    if (pending != pending_restores.end() && pending->second.hand) return false;
-    if (offer.id == "restore_health") return GrantRestore(buyer, buyer, offer, generation);
-    const auto* subject = offer.id == "ai" ? Seat(offer.recipient) : &buyer;
-    if (!subject || !GrantOffer(buyer, *subject, offer)) return false;
-    auto& hands = run.players[buyer.player_id].reward_hands;
-    hands.erase(hands.begin(), hands.upper_bound(generation));
+bool ClaimReward(const PlayerState& buyer, const Offer& offer, unsigned generation, ID owner) {
+    for (const auto& pending : pending_restores)
+        if (pending.second.buyer == owner && pending.second.hand == generation) return false;
+    const auto* recipient = Seat(offer.recipient);
+    if (!recipient) return false;
+    const auto& payer = Shared() ? *recipient : buyer;
+    if (offer.id == "restore_health") return GrantRestore(payer, *recipient, offer, generation, owner);
+    if (!GrantOffer(payer, offer)) return false;
+    ConsumeReward(owner, generation);
     return true;
 }
 bool HasSurvivalChoice(const PlayerState& seat) {
-    if (!seat.connected || seat.is_bot || !Net()->IsSurvivalMode() || !FreeBuffs()) return false;
-    const auto pending = pending_restores.find(seat.player_id);
-    if (pending != pending_restores.end() && pending->second.hand) return true;
-    const auto account = run.players.find(seat.player_id);
-    if (account == run.players.end() || account->second.reward_hands.empty()) return false;
+    if (!seat.connected || seat.is_bot || !Net()->IsSurvivalMode() || !FreeBuffs() ||
+        (Shared() && !Net()->IsLobbyHost(seat.player_id))) return false;
+    for (const auto& pending : pending_restores)
+        if (pending.second.hand && (Shared() || pending.second.buyer == seat.player_id)) return true;
     unsigned hand = 0;
     return !RewardCards(seat, hand).empty();
 }
@@ -845,11 +1081,12 @@ void TrainBots() {
     for (auto& entry : run.players) {
         auto& account = entry.second;
         auto& build = account.build;
-        if (build.ai != 3) continue;
+        const auto* seat = Seat(entry.first);
+        if (!seat || !seat->is_bot || build.ai != 3) continue;
         for (;;) {
             int* lowest = nullptr;
             for (const auto& stat : shop_stats) {
-                if (stat.rank == &StatRanks::luck || (run.restrict_upgrades && !run.map_upgrades.count(stat.key))) continue;
+                if ((stat.rank == &StatRanks::luck && !FreeBuffs()) || (run.restrict_upgrades && !run.map_upgrades.count(stat.key))) continue;
                 int& rank = build.*stat.rank;
                 if (!lowest || rank < *lowest) lowest = &rank;
             }
@@ -911,7 +1148,7 @@ void CaptureMapUpgrades() {
     dirty = true;
 }
 bool Enabled() {
-    return Net()->IsActive() && !Net()->LobbyBuild() && ModLoading::Instance().HasSessionFeature("progression") && Net()->ModeSetting("progression") != 0;
+    return Net()->IsActive() && !Net()->IsDeathmatch() && !Net()->LobbyBuild() && ModLoading::Instance().HasSessionFeature("progression") && Net()->ModeSetting("progression") != 0;
 }
 bool HasHandicap(ID id) {
     const auto account = run.players.find(id);
@@ -942,6 +1179,10 @@ bool SetHandicap(ID actor, ID id, bool enabled) {
         Publish();
     }
     return true;
+}
+bool ShopHealingEnabled() {
+    return PaidShop() && Net()->ModeSetting("progression_shop_heal") &&
+           (!run.restrict_upgrades || run.map_upgrades.count("restore_health"));
 }
 bool ShopOpen() { return run.open && Enabled(); }
 bool ApplyRace(ID id, bool bot, MovementObject& avatar) {
@@ -988,7 +1229,10 @@ Build GetBuild(ID id) {
     const auto found = run.players.find(id);
     Build b = found == run.players.end() ? Build{} : found->second.build;
     const auto* player = Seat(id);
-    if (player && !player->is_bot) {
+    if (player && player->is_bot) {
+        const int starting_rank = int(2 * Net()->LobbyBotBaseDifficulty(id));
+        b.ai = std::max(b.ai, std::max(0, std::min(2, starting_rank)));
+    } else if (player) {
         const auto team = run.teams.find(ShopTeam(*player));
         if (team != run.teams.end()) {
             for (const auto& stat : shop_stats) b.*stat.rank += team->second.*stat.rank;
@@ -1016,6 +1260,7 @@ void NewSession(bool keep_slot_handicaps) {
             if (entry.second.handicap) fresh.players[entry.first].handicap = true;
     }
     run = std::move(fresh);
+    restore_sales = false;
     spawns.clear();
     last_action.clear();
     next_action = 0;
@@ -1208,10 +1453,7 @@ bool BeginShop(bool final) {
 }
 static void FinishShop() {
     if (Net()->IsSurvivalMode()) {
-        for (auto& account : run.players) {
-            // The full-screen host shop can cover a couch guest's free choice.
-            if (!Shared() || !PaidShop() || Net()->IsLobbyHost(account.first)) account.second.reward_hands.clear();
-        }
+        for (auto& account : run.players) account.second.reward_hands.clear();
     }
     run.open = false;
     run.deadline_ms = 0;
@@ -1240,8 +1482,8 @@ void Update() {
         const bool expired = !Net()->IsSurvivalMode() && run.deadline_ms > 0 && now >= run.deadline_ms;
         for (const auto& row : Net()->online_session->player_states) {
             const auto& seat = row.second;
-            if (seat.is_bot || !seat.connected || (Shared() && paid && !Net()->IsLobbyHost(row.first))) continue;
-            if ((!Shared() || !paid) && Net()->IsSurvivalMode() && !Alive(seat)) continue;
+            if (seat.is_bot || !seat.connected || (Shared() && !Net()->IsLobbyHost(row.first))) continue;
+            if (!Shared() && Net()->IsSurvivalMode() && !Alive(seat)) continue;
             if (HasSurvivalChoice(seat) || (!run.ready.count(row.first) && (paid || (run.final && Net()->IsLobbyHost(row.first))))) waiting = true;
         }
         if (!waiting || expired) FinishShop();
@@ -1274,6 +1516,7 @@ void ReportHit(int victim, int attacker, float damage, bool defeat) {
     } else if (Net()->IsClient()) {
         Json::Value message;
         message["action"] = "progress_hit";
+        message["run"] = run.profile_run_id;
         message["attempt"] = run.attempt;
         message["victim"] = Net()->GetOriginalID(victim);
         message["attacker"] = Net()->GetOriginalID(attacker);
@@ -1290,6 +1533,7 @@ void ReportRecovery(int victim) {
     } else if (Net()->IsClient()) {
         Json::Value message;
         message["action"] = "progress_recover";
+        message["run"] = run.profile_run_id;
         message["attempt"] = run.attempt;
         message["victim"] = Net()->GetOriginalID(victim);
         Net()->Send<OnlineMessages::LobbyControl>(Json::FastWriter().write(message));
@@ -1297,7 +1541,7 @@ void ReportRecovery(int victim) {
 }
 bool ReceiveEvent(uint8_t peer, const Json::Value& m) {
     if (!Enabled() || !Net()->IsHosting() || Net()->LobbyWaiting() || run.open || !m["attempt"].isUInt() ||
-        m["attempt"].asUInt() != run.attempt || !m["victim"].isInt()) return false;
+        m["run"] != run.profile_run_id || m["attempt"].asUInt() != run.attempt || !m["victim"].isInt()) return false;
     const int victim = Net()->GetObjectID(m["victim"].asInt());
     if (Net()->GetAvatarOwner(victim) != peer) return false;
     if (m["action"].asString() == "progress_recover") {
@@ -1312,17 +1556,71 @@ bool ReceiveEvent(uint8_t peer, const Json::Value& m) {
     ApplyHit(Actor(victim), Actor(Net()->GetObjectID(m["attacker"].asInt())), damage, m["defeat"].asBool());
     return true;
 }
+static void EquipmentView(Json::Value& v, const PlayerState* subject, bool editable) {
+    const auto& account = run.players[subject->player_id];
+    v["equip_target"] = subject->player_id;
+    const int highest = HighestRace(*subject);
+    const int first = account.first_race < 0 ? highest : account.first_race;
+    const int equipped = account.equipped_race < 0 ? highest : account.equipped_race;
+    v["races"] = Json::Value(Json::arrayValue);
+    for (int tier = first; tier >= 0 && tier <= highest; ++tier) {
+        Json::Value option;
+        option["id"] = races[tier].species;
+        option["name"] = races[tier].name;
+        v["races"].append(option);
+    }
+    if (equipped >= 0) v["equipped_race"] = races[equipped].species;
+    for (const auto& weapon : WeaponCategories::Catalog())
+        v["owned_" + weapon.id] = account.weapons.count(weapon.id) != 0;
+    v["main_category"] = account.build.main_weapon;
+    v["offhand_category"] = account.build.offhand_weapon;
+    v["dagger_variant"] = std::max(0, WeaponCategories::ToLegacy(account.build.offhand_weapon));
+    v["big_weapon"] = std::max(0, WeaponCategories::ToLegacy(account.build.main_weapon));
+    v["dagger"] = !account.build.offhand_weapon.empty();
+    v["can_equip"] = editable;
+    static const char* const slots[] = {"Left hand", "Right hand", "Left belt", "Right belt"};
+    const WeaponInventory inventory(Engine::Instance()->GetSceneGraph(), Actor(subject->object_id));
+    v["inventory"] = Json::Value(Json::arrayValue);
+    for (int slot = 0; slot < 4; ++slot) {
+        const auto held = Carried(*subject, inventory, slot);
+        Json::Value row;
+        row["slot"] = slots[slot];
+        row["item"] = held.item ? static_cast<int>(Net()->GetOriginalID(held.item->GetID())) : -1;
+        if (held.catalog) {
+            row["label"] = held.skin->label;
+            if (!held.key.empty()) {
+                row["price"] = WeaponPrice(*held.catalog) * .5;
+                row["sell_key"] = held.key;
+            } else if (ShopIssued(*held.item)) row["purchased"] = true;
+        } else if (auto* grip = inventory.SupportingGrip(slot)) {
+            const WeaponCategories::Skin* skin = nullptr;
+            WeaponCategories::ForItem(grip->obj_file, &skin);
+            row["support_item"] = Net()->GetOriginalID(grip->GetID());
+            row["label"] = (skin ? skin->label : grip->item_ref()->GetLabel()) + " (supporting grip)";
+        } else if (held.item) {
+            const auto& path = held.item->obj_file;
+            row["label"] = path.substr(path.find_last_of('/') + 1);
+        }
+        v["inventory"].append(row);
+    }
+}
 Json::Value View(ID actor, ID target) {
     Json::Value v;
     const auto* buyer = Seat(actor);
     v["enabled"] = Enabled() && buyer && !Net()->LobbyWaiting();
     if (!v["enabled"].asBool()) return v;
-    v["shop_open"] = run.open && (!PaidShop() || !Shared() || Net()->IsLobbyHost(actor));
+    v["shop_open"] = run.open && (!Shared() || Net()->IsLobbyHost(actor));
     v["shop_enabled"] = PaidShop();
     v["xp_enabled"] = true;
     if (run.open) {
         v["ready"] = run.ready.count(actor) != 0;
         v["can_force_finish"] = Net()->IsLobbyHost(actor);
+        v["can_sell_floor"] = PaidShop() && Net()->IsHosting() && Net()->IsLobbyHost(actor);
+        if (v["can_sell_floor"].asBool()) {
+            const auto sale = FloorTrash();
+            v["floor_sale_price"] = sale.price;
+            v["floor_sale_count"] = sale.count;
+        }
         v["seconds_left"] = SecondsLeft();
         v["final"] = run.final;
         v["loop"] = run.loop;
@@ -1344,6 +1642,10 @@ Json::Value View(ID actor, ID target) {
         if (offer.armor_material) card["armor_material"] = offer.armor_material;
         card["id"] = offer.id; card["label"] = offer.label; card["description"] = offer.description;
         card["rarity"] = offer.rarity; card["cost"] = offer.cost;
+        if (offer.tier_total) {
+            card["tier_owned"] = offer.tier_owned;
+            card["tier_total"] = offer.tier_total;
+        }
         if (offer.full_cost) {
             card["full_cost"] = offer.full_cost;
             card["heal_quote"] = offer.heal_quote;
@@ -1364,6 +1666,12 @@ Json::Value View(ID actor, ID target) {
     v["purchase_key"] = run.purchase_key;
     v["purchase_label"] = run.purchase_label;
     v["can_buy"] = PaidShop() && (!Shared() || Net()->IsLobbyHost(actor));
+    if (v["can_buy"].asBool() && ShopHealingEnabled()) {
+        const int ceiling = HealCeiling(run.completed_rounds);
+        double total = 0;
+        for (ID id : HealingTeam(payer)) total += HealPrice(id, ceiling);
+        v["heal_all_price"] = std::min(total, std::max(0., Spendable(payer)));
+    }
     if (run.restrict_upgrades) v["map_unlock_count"] = static_cast<Json::UInt>(run.map_upgrades.size());
     v["targets"] = Json::Value(Json::arrayValue);
     for (const auto& entry : Net()->online_session->player_states) {
@@ -1373,63 +1681,65 @@ Json::Value View(ID actor, ID target) {
         row["id"] = id; row["name"] = p.playername; row["bot"] = p.is_bot;
         if (CanTarget(*buyer,&p)) v["targets"].append(row);
     }
-    const auto& account = run.players[subject->player_id];
-    v["equip_target"] = subject->player_id;
-    const int highest = HighestRace(*subject);
-    const int first = account.first_race < 0 ? highest : account.first_race;
-    const int equipped = account.equipped_race < 0 ? highest : account.equipped_race;
-    v["races"] = Json::Value(Json::arrayValue);
-    for (int tier = first; tier >= 0 && tier <= highest; ++tier) {
-        Json::Value option;
-        option["id"] = races[tier].species;
-        option["name"] = races[tier].name;
-        v["races"].append(option);
+    EquipmentView(v, subject, CanTarget(*buyer,subject));
+    auto roster = HealingTeam(*buyer);
+    if (Shared() && Net()->IsLobbyHost(actor)) {
+        for (const auto& entry : Net()->online_session->player_states)
+            if (CanTarget(*buyer,&entry.second) && std::find(roster.begin(),roster.end(),entry.first) == roster.end())
+                roster.push_back(entry.first);
     }
-    if (equipped >= 0) v["equipped_race"] = races[equipped].species;
-    for (const auto& weapon : WeaponCategories::Catalog())
-        v["owned_" + weapon.id] = account.weapons.count(weapon.id) != 0;
-    v["main_category"] = account.build.main_weapon;
-    v["offhand_category"] = account.build.offhand_weapon;
-    v["dagger_variant"] = std::max(0, WeaponCategories::ToLegacy(account.build.offhand_weapon));
-    v["big_weapon"] = std::max(0, WeaponCategories::ToLegacy(account.build.main_weapon));
-    v["dagger"] = !account.build.offhand_weapon.empty();
-    v["can_equip"] = subject == buyer || ((subject->is_bot || Shared()) && v["can_buy"].asBool());
-    static const char* const slots[] = {"Left hand", "Right hand", "Left belt", "Right belt"};
-    v["inventory"] = Json::Value(Json::arrayValue);
-    for (int slot = 0; slot < 4; ++slot) {
-        const auto held = Carried(*subject, slot);
-        Json::Value row;
-        row["slot"] = slots[slot];
-        row["item"] = held.item ? static_cast<int>(Net()->GetOriginalID(held.item->GetID())) : -1;
-        if (held.catalog) {
-            row["label"] = held.skin->label;
-            row["price"] = WeaponPrice(*held.catalog);
-            row["sell_key"] = held.key;
-        } else if (held.item) {
-            const auto& path = held.item->obj_file;
-            row["label"] = path.substr(path.find_last_of('/') + 1);
+    for (ID id : roster) {
+        const auto* member = Seat(id);
+        Json::Value equipment;
+        EquipmentView(equipment, member, CanTarget(*buyer, member));
+        if (Shared()) for (ID ally : Members(ShopTeam(*member),true))
+            for (const auto& weapon : run.players[ally].weapons) equipment["owned_"+weapon] = true;
+        equipment["name"] = member->playername + (member->is_bot ? " (bot)" : "");
+        if (v.isMember("heal_all_price")) {
+            equipment["heal_funds"] = Spendable(Shared() ? *member : *buyer);
+            equipment["heal_quote"] = HealPrice(id, HealCeiling(run.completed_rounds));
+            equipment["heal_max"] = HealCeiling(run.completed_rounds);
         }
-        v["inventory"].append(row);
+        v["equipment"].append(equipment);
     }
     v["cards"] = Json::Value(Json::arrayValue);
     if (v["can_buy"].asBool()) for (const auto& offer : Catalog(payer,*subject))
         v["cards"].append(card_view(offer, false));
+    if (Shared() && actor == target && v["can_buy"].asBool()) {
+        std::set<int> shown_teams{ShopTeam(*buyer)};
+        for (ID id : roster) {
+            if (id == actor) continue;
+            const auto& member = *Seat(id);
+            const int team = ShopTeam(member);
+            const bool team_catalog = (!member.is_bot || Members(team).empty()) && shown_teams.insert(team).second;
+            if (!team_catalog) continue;
+            for (const auto& offer : Catalog(member,member)) {
+                if (offer.id == "restore_health") continue;
+                auto card = card_view(offer,false);
+                card["label"] = member.playername + " / " + offer.label;
+                card["available"] = Spendable(member) >= offer.cost;
+                card["shop_target"] = id;
+                v["cards"].append(card);
+            }
+        }
+    }
     return v;
 }
 bool ReceiveAction(ID actor, const Json::Value& m) {
     const auto* buyer = Seat(actor);
     if (!Enabled() || Net()->LobbyWaiting() || !Net()->IsHosting() || !buyer || buyer->is_bot || !buyer->connected ||
-        !m["generation"].isUInt() || !m["seq"].isUInt() ||
+        m["run"] != run.profile_run_id || !m["generation"].isUInt() || !m["seq"].isUInt() ||
         !m["command"].isString() || !m["key"].isString() || !m["target"].isUInt()) return false;
     const auto action = m["command"].asString(), key = m["key"].asString();
     const ID target = m["target"].asUInt();
     if (action == "reward") {
-        if (target != actor) return false;
+        if (target != actor || (Shared() && !Net()->IsLobbyHost(actor))) return false;
         unsigned hand;
-        const auto rewards = RewardCards(*buyer, hand);
+        ID owner = invalid;
+        const auto rewards = RewardCards(*buyer, hand, &owner);
         if (!hand || m["generation"].asUInt() != hand) return false;
         const auto offer = std::find_if(rewards.begin(), rewards.end(), [&](const Offer& o) { return o.id == key; });
-        if (offer == rewards.end() || !ClaimReward(*buyer, *offer, hand)) return false;
+        if (offer == rewards.end() || !ClaimReward(*buyer, *offer, hand, owner)) return false;
         if (PaidShop()) run.ready.erase(actor);
         Publish();
         return true;
@@ -1450,11 +1760,22 @@ bool ReceiveAction(ID actor, const Json::Value& m) {
     }
     else if (action == "loop" && run.final && Net()->IsLobbyHost(actor) && (key == "yes" || key == "no")) run.loop = key == "yes";
     else if (!PaidShop()) return false;
+    else if (action == "heal_member" || (action == "buy" && key == "heal_all")) {
+        const bool shared_member = Shared() && subject && CanTarget(*buyer,subject) && action == "heal_member";
+        const auto& payer = shared_member ? *subject : *buyer;
+        const auto team = HealingTeam(payer);
+        if (!may_buy || !ShopHealingEnabled() ||
+            std::find(team.begin(),team.end(),target) == team.end()) return false;
+        if (!HealMembers(payer,team,action == "heal_member" ? target : invalid)) return false;
+    }
     else if (!CanTarget(*buyer,subject)) return false;
     else if (action == "buy" && may_buy) {
-        if (!Buy(Shared() ? *subject : *buyer,*subject,key)) return false;
+        const auto& payer = Shared() ? *subject : *buyer;
+        if (!Buy(payer,*subject,key)) return false;
     } else if (action == "sell" && may_buy) {
         if (!Sell(Shared() ? *subject : *buyer, *subject, key)) return false;
+    } else if (action == "sell_floor") {
+        if (!Net()->IsLobbyHost(actor) || !SellFloorTrash(*buyer)) return false;
     } else if (action == "equip_race" && (target == actor || ((subject->is_bot || Shared()) && may_buy))) {
         auto& account = run.players[target];
         const int highest = HighestRace(*subject);
@@ -1468,7 +1789,22 @@ bool ReceiveAction(ID actor, const Json::Value& m) {
         if (key == "none") acc.build.main_weapon.clear();
         else {
             const auto* weapon = WeaponCategories::Find(key);
-            if (!weapon || !acc.weapons.count(key)) return false;
+            if (!weapon) return false;
+            if (!acc.weapons.count(key)) {
+                if (!Shared()) return false;
+                Account* donor = nullptr;
+                for (ID id : Members(ShopTeam(*subject),true)) {
+                    auto& other = run.players[id];
+                    if (!other.weapons.count(key)) continue;
+                    donor = &other;
+                    if (other.build.main_weapon != key && other.build.offhand_weapon != key) break;
+                }
+                if (!donor) return false;
+                donor->weapons.erase(key);
+                if (donor->build.main_weapon == key) donor->build.main_weapon.clear();
+                if (donor->build.offhand_weapon == key) donor->build.offhand_weapon.clear();
+                acc.weapons.insert(key);
+            }
             if (weapon->offhand && acc.build.offhand_weapon == key) acc.build.offhand_weapon.clear();
             else {
                 (weapon->offhand ? acc.build.offhand_weapon : acc.build.main_weapon) = key;
@@ -1483,10 +1819,10 @@ bool ReceiveAction(ID actor, const Json::Value& m) {
 bool Act(ID actor, ID target, const std::string& action, const std::string& key, unsigned expected_reward_generation) {
     const auto* owner = Seat(actor);
     if (!Enabled() || Net()->LobbyWaiting() || !owner || owner->peer_id != Net()->LocalPeerID() || owner->is_bot) return false;
-    if (action == "force_finish" && !Net()->IsLobbyHost(actor)) return false;
+    if ((action == "force_finish" || action == "sell_floor") && !Net()->IsLobbyHost(actor)) return false;
     unsigned generation = run.shop_generation;
     if (action == "reward") {
-        if (target != actor) return false;
+        if (target != actor || (Shared() && !Net()->IsLobbyHost(actor))) return false;
         if (expected_reward_generation) generation = expected_reward_generation;
         else {
             RewardCards(*owner, generation);
@@ -1496,6 +1832,7 @@ bool Act(ID actor, ID target, const std::string& action, const std::string& key,
     Json::Value m;
     m["action"] = "progress_action"; m["command"] = action; m["key"] = key;
     m["actor"] = actor; m["target"] = target; m["generation"] = generation;
+    m["run"] = run.profile_run_id;
     m["seq"] = ++next_action;
     if (Net()->IsHosting()) return ReceiveAction(actor,m);
     Net()->Send<OnlineMessages::LobbyControl>(Json::FastWriter().write(m));
@@ -1609,7 +1946,8 @@ Json::Value Snapshot(bool include_purchase_notice) {
         for (const auto& hand : a.reward_hands) {
             Json::Value saved;
             saved["generation"] = hand.first;
-            for (const auto& key : hand.second) saved["order"].append(key);
+            if (hand.second.team) saved["team"] = hand.second.team;
+            for (const auto& key : hand.second.order) saved["order"].append(key);
             r["reward_hands"].append(saved);
         }
         r["bone_health"] = b.bone_health; r["flesh_health"] = b.flesh_health; r["damage"] = b.damage; r["speed"] = b.speed;
@@ -1749,7 +2087,7 @@ bool Restore(const Json::Value& j, bool validate_only) {
             // when resuming an old save and leave already-claimed hands empty.
             std::vector<std::string> keys;
             if (!next.open || !next.shop_generation || !ReadRewardOrder(r["free_rewards"], keys)) return false;
-            if (!keys.empty()) a.reward_hands.emplace(next.shop_generation, std::move(keys));
+            if (!keys.empty()) a.reward_hands.emplace(next.shop_generation, RewardHand{std::move(keys), 0});
         } else if (!legacy_rewards && r.isMember("reward_hands")) {
             if (!r["reward_hands"].isArray() || r["reward_hands"].size() > next.reward_generation) return false;
             for (const auto& hand : r["reward_hands"]) {
@@ -1757,7 +2095,10 @@ bool Restore(const Json::Value& j, bool validate_only) {
                 const unsigned generation = hand["generation"].asUInt();
                 std::vector<std::string> keys;
                 if (!generation || generation > next.reward_generation || !ReadRewardOrder(hand["order"], keys) ||
-                    keys.empty() || !a.reward_hands.emplace(generation, std::move(keys)).second) return false;
+                    keys.empty()) return false;
+                int team = 0;
+                if (!ReadInt(hand.get("team", 0), 0, LobbyAuthority::kMaxSlots, team) ||
+                    !a.reward_hands.emplace(generation, RewardHand{std::move(keys), team}).second) return false;
             }
         }
         int old_main, old_offhand;

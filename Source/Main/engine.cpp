@@ -20,6 +20,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Online/match_score.h>
 #include "engine.h"
 
 #include <Graphics/reversez.h>
@@ -813,7 +814,10 @@ void Engine::UpdateControls(float timestep, bool loading_screen) {
         PlayerInput* controller = Input::Instance()->GetController(0);
         static const std::string kSlow = "slow";
         if (Input::Instance()->debug_keys && current_engine_state_.type == kEngineEditorLevelState) {
-            if (controller != NULL && controller->key_down[kSlow].count == 1) {
+            const bool scoreboard_tab = !Online::Instance()->LobbyBuild() && scenegraph_ && scenegraph_->map_editor &&
+                scenegraph_->map_editor->state_ == MapEditor::kInGame && config["key[slow]"].str() == "tab" &&
+                input->getKeyboard().isScancodeDown(SDL_SCANCODE_TAB, KIMF_PLAYING);
+            if (!scoreboard_tab && controller && controller->key_down[kSlow].count == 1) {
                 slow_motion = !slow_motion;
                 CommitPause();
             }
@@ -2058,7 +2062,7 @@ void Engine::Update() {
 
                                 for (auto& level : camp.levels) {
                                     if (strmtch(level.id, current_engine_state_.id)) {
-                                        std::string short_path = std::string("Data/Levels/") + std::string(level.path);
+                                        const std::string short_path = level.AssetPath();
 
                                         if (FileExists(short_path, kAnyPath)) {
                                             Path path = FindFilePath(short_path, kAnyPath);
@@ -4981,6 +4985,7 @@ void Engine::Draw() {
             if (!view_override_ || view_override_gui_) {  // (the test bridge's fixed view: no dialogue boxes)
                 scenegraph_->level->Draw();
                 DifficultyHUD::Draw(*this);
+                MatchScore::Draw();
                 if (player_menus_) player_menus_->Draw();
                 ProgressionUI::Draw(*this);
                 CHECK_GL_ERROR();
@@ -6500,7 +6505,7 @@ bool Engine::ExecutePlayerMenuCode(int local_index, const std::string& code) {
 }
 
 bool Engine::PlayerHasMenu(int input_id) const {
-    return (FriendlyProgression::ShopOpen() && Input::Instance()->LocalPlayerIndexForInputID(input_id) >= 0) ||
+    return MatchScore::Results() || (FriendlyProgression::ShopOpen() && Input::Instance()->LocalPlayerIndexForInputID(input_id) >= 0) ||
            (player_menus_ && player_menus_->IsOpen(input_id));
 }
 

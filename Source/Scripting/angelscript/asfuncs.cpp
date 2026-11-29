@@ -20,6 +20,7 @@
 //   limitations under the License.
 //
 //-----------------------------------------------------------------------------
+#include <Online/match_score.h>
 #include "asfuncs.h"
 
 #include <unordered_map>
@@ -77,6 +78,7 @@
 #include <Internal/varstring.h>
 
 #include <Online/online.h>
+#include <Online/difficulty_director.h>
 #include <Online/online_utility.h>
 #include <Online/online_datastructures.h>
 
@@ -6000,6 +6002,12 @@ void AS_Online_ReleaseTakeOver(int char_id) {
     Online::Instance()->ReleaseTakeOver(char_id);
 }
 
+static void ReportMatchDefeat(int victim, int killer, const CScriptArray& contributors) {
+    std::vector<int> assists;
+    for (asUINT i=0; i<contributors.GetSize(); ++i) assists.push_back(*static_cast<const int*>(contributors.At(i)));
+    MatchScore::Defeat(victim,killer,assists);
+}
+
 void AS_Online_SendKillMessage(uint32_t victim_id, uint32_t killer_id) {
     Online* online = Online::Instance();
 
@@ -6071,6 +6079,8 @@ bool AS_Online_CampaignIsMainCharacter(int avatar) { return Online::Instance()->
 std::string AS_Online_CampaignWaitingText() { return Online::Instance()->CampaignWaitingText(); }
 void AS_Online_ChallengeEncounterBegin(const std::string& key) { Online::Instance()->ChallengeEncounterBegin(key); }
 void AS_CaptureEnemyDifficulty(bool new_match) { Online::Instance()->CaptureEnemyDifficulty(new_match); }
+int AS_SurvivalDirectorOptions(int team, int& credits) { return Online::Instance()->SurvivalDirectorOptions(team, credits); }
+float AS_EnemyTacticsBoost(int id) { return Online::Instance()->EnemyTacticsBoost(id); }
 void AS_FreezeSurvivalEnemy(int id, bool allow_weapons) { Online::Instance()->FreezeSurvivalEnemy(id, allow_weapons); }
 
 
@@ -6091,7 +6101,10 @@ static void AS_ProgressionArenaRoundComplete(const CScriptArray& winners, const 
 static void AS_ProgressionSurvivalClear(int battery, int wave, const CScriptArray& winners) {
     FriendlyProgression::SurvivalClear(battery, wave, ProgressionAvatars(winners));
 }
-void AS_ProgressionArenaLoadouts() { Online::Instance()->RefreshProgressionLoadouts(true); }
+void AS_ProgressionArenaLoadouts() {
+    SessionSaves::ArenaArmed();
+    Online::Instance()->RefreshProgressionLoadouts(true);
+}
 float AS_WornArmorRating(int id) { return Online::Instance()->WornArmorRating(id); }
 void AS_Online_ChallengeEncounterWin(const std::string& key) { Online::Instance()->ChallengeEncounterWin(key); }
 void AS_Online_ChallengeEncounterWipe(const std::string& key) { Online::Instance()->ChallengeEncounterWipe(key); }
@@ -6367,6 +6380,7 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("float ProgressionStealthRange(int rank)", asFUNCTION(FriendlyProgression::StealthRangeMultiplier), asCALL_CDECL);
     context->RegisterGlobalFunction("vec2 ProgressionLayoutArenaScore(float, float, float, float)", asFUNCTION(ProgressionUI::LayoutArenaScore), asCALL_CDECL);
     context->RegisterGlobalFunction("vec2 ProgressionLayoutArenaAnnouncement(float, float, float)", asFUNCTION(ProgressionUI::LayoutArenaAnnouncement), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ProgressionShopHealingEnabled()", asFUNCTION(FriendlyProgression::ShopHealingEnabled), asCALL_CDECL);
     context->RegisterGlobalFunction("bool ProgressionShopOpen()", asFUNCTION(FriendlyProgression::ShopOpen), asCALL_CDECL);
     context->RegisterGlobalFunction("int ProgressionSurvivalShopSeconds()", asFUNCTION(FriendlyProgression::SurvivalShopSeconds), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionCloseSurvivalUpgrades()", asFUNCTION(FriendlyProgression::CloseSurvivalUpgrades), asCALL_CDECL);
@@ -6379,6 +6393,9 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("void ProgressionReportRecovery(int victim)", asFUNCTION(FriendlyProgression::ReportRecovery), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionCheckpoint(int checkpoint = 0, int source = -1)", asFUNCTION(FriendlyProgression::Checkpoint), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionResetAttempt()", asFUNCTION(FriendlyProgression::ResetAttempt), asCALL_CDECL);
+    context->RegisterGlobalFunction("void SetScoreboardObjective(const string &in description)", asFUNCTION(MatchScore::SetObjective), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ReportMatchRecovery(int victim)", asFUNCTION(MatchScore::Recover), asCALL_CDECL);
+    context->RegisterGlobalFunction("void ReportMatchDefeat(int victim, int source, const array<int> &in assists)", asFUNCTION(ReportMatchDefeat), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionReportHit(int victim, int attacker, float damage, bool defeat)", asFUNCTION(FriendlyProgression::ReportHit), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_Connect(string ip)", asFUNCTION(AS_Online_Connect), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_Host()", asFUNCTION(AS_Online_Host), asCALL_CDECL);
@@ -6405,6 +6422,10 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("void SessionArenaState(const string &in)", asFUNCTION(SessionSaves::ArenaState), asCALL_CDECL);
     context->RegisterGlobalFunction("string SessionArenaRestore()", asFUNCTION(SessionSaves::ArenaRestore), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_CaptureEnemyDifficulty(bool new_match = false)", asFUNCTION(AS_CaptureEnemyDifficulty), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_SurvivalDirectorOptions(int team, int &out credits)", asFUNCTION(AS_SurvivalDirectorOptions), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_BuyEnemyUpgrades(int credits, int options, uint seed)", asFUNCTION(DifficultyDirector::Buy), asCALL_CDECL);
+    context->RegisterGlobalFunction("int Online_EnemyUpgradeCost(int plan)", asFUNCTION(DifficultyDirector::Cost), asCALL_CDECL);
+    context->RegisterGlobalFunction("float Online_EnemyTacticsBoost(int actor)", asFUNCTION(AS_EnemyTacticsBoost), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_FreezeSurvivalEnemy(int avatar, bool allow_weapons = true)", asFUNCTION(AS_FreezeSurvivalEnemy), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_PrepareSurvivalObject(const string &in path, const vec3 &in parking)", asFUNCTION(AS_PrepareSurvivalObject), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_DeploySurvivalObject(int id, const vec3 &in position)", asFUNCTION(AS_DeploySurvivalObject), asCALL_CDECL);
@@ -6928,7 +6949,7 @@ bool CanEditClientSetting(const std::string& key) {
         return online->IsLobbyHost(ScriptSettingsActor());
     const PlayerMenuUI::Context* menu = PlayerMenuUI::Current();
     if (!menu || !SettingsChanges::SharedClientSetting(key)) return true;
-    if (key == "show_difficulty_readout" && online->IsLobbyHost(ScriptSettingsActor())) return true;
+    if (key == "show_difficulty_readout" || key == "show_stats_readout") return true;
     return online->IsLobbyLeader(online->LobbyPlayerIDForLocalIndex(menu->local_index));
 }
 

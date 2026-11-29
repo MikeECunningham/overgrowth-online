@@ -522,6 +522,11 @@ void ModInstance::PurgeActiveSettings() {
     ModLoading::Instance().acp.RemoveModInstance(id, modsource);
 }
 
+std::string ModInstance::Level::AssetPath() const {
+    const auto file = path.str();
+    return file.compare(0, 12, "Data/Levels/") == 0 ? file : "Data/Levels/" + file;
+}
+
 void ModInstance::ParseLevel(ModInstance::Level* level, TiXmlElement* pElemLevel, uint32_t fallback_id) {
     int err = level->title.set(pElemLevel->Attribute("title"));
     if (err == SOURCE_TOO_LONG) {
@@ -720,7 +725,7 @@ bool ParseSession(const TiXmlElement* element, const std::string& id, const std:
             std::istringstream modes(setting.modes);
             std::string mode;
             while (std::getline(modes, mode, ','))
-                if (mode != "campaign" && mode != "arena" && mode != "sandbox" && mode != "survival") return false;
+                if (mode != "campaign" && mode != "arena" && mode != "sandbox" && mode != "survival" && mode != "deathmatch") return false;
         }
         const std::string live = SessionAttribute(row, "live");
         if (!live.empty() && live != "true" && live != "false") return false;

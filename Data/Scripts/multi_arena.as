@@ -85,6 +85,11 @@ uint64 global_time; // in ms
 
 array<int> match_score;
 
+void UpdateArenaScoreboard() {
+    SetScoreboardObjective("Arena rounds    Red " + match_score[0] + "    Blue " + match_score[1] +
+                           "    Tan " + match_score[2] + "    Cyan " + match_score[3]);
+}
+
 string level_name;
 
 void AddMetaEvent(MetaEventType type, string data) {
@@ -345,6 +350,7 @@ void SetUpLevel(float initial_difficulty) {
     for(int i=0; i<num_scores; ++i) {
         match_score[i] = 0;
     }
+    UpdateArenaScoreboard();
     
     SetAllHostile(false);
     CharactersNoticeEachOther();
@@ -752,6 +758,7 @@ void VictoryCheck() {
                 // Increment winning team score
                 if(last_round_winner != -1) {
                     ++match_score[last_round_winner];
+                    UpdateArenaScoreboard();
                 }
                 
                 Log(info, "Last round winner: "+last_round_winner);

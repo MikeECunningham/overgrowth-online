@@ -723,6 +723,7 @@ class Online {
     std::string ModeSettingsKey() const;
     static int NewLobbySeed(int previous);
     void InitializeLobbySeeds();
+    void RollSurvivalRetrySeed();
     bool IsCampaignPlayMode() const;
     bool ModeSettingAvailable(const std::string& modes) const;
     Json::Value LobbyModeSettings() const;
@@ -738,6 +739,8 @@ class Online {
     void BeforeChallengeRateChange();
     CampaignDifficulty::Sample EnemyDifficulty() const;
     CampaignDifficulty::Sample EnemyDifficultyFor(ObjectID actor) const;
+    int SurvivalDirectorOptions(int team, int& credits) const;
+    float EnemyTacticsBoost(ObjectID actor);
     void FreezeSurvivalEnemy(ObjectID actor, bool allow_weapons);
     bool IsDifficultyEnemy(ObjectID id);
     void CaptureEnemyDifficulty(bool new_match = false);
@@ -749,6 +752,9 @@ class Online {
     std::shared_ptr<ProgressionEquipmentState> progression_equipment;
     void ApplyProgressionEquipment(SceneGraph* graph);
     void RefreshProgressionLoadouts(bool arena_round);
+    int PendingWeaponLoadout(MovementObject& holder) const;
+    void RestoredWeaponLoadout(MovementObject& holder, int pending);
+    void TrackRestoredPurchase(PlayerID owner, ItemObject& item);
     void ProgressionWeaponAwarded(PlayerID recipient, bool offhand);
     bool CanProgressionRestoreHealth(PlayerID player) const;
     bool ProgressionRestoreHealth(PlayerID player, float fraction);
@@ -951,12 +957,15 @@ class Online {
     bool LobbyWaiting() const { return lobby_waiting_; }
     PlayerID AddLocalLobbyPlayer(const std::string& name);
     bool HasSpaceForLobbySlot() const;
-    PlayerID AddLobbyBot(const std::string& name = "", PlayerID actor = LobbyAuthority::InvalidPlayer);
+    PlayerID AddLobbyBot(const std::string& name = "", PlayerID actor = LobbyAuthority::InvalidPlayer,
+                         BotDifficulty difficulty = BotDifficulty::Lobby);
     std::vector<LobbySlot> GetLobbySlots() const;
     const LobbySlot* GetLobbySlot(PlayerID id) const;
     bool LobbyAutoAdmission() const { return lobby_auto_admission_; }
     bool SetLobbyAutoAdmission(bool automatic, PlayerID actor = LobbyAuthority::InvalidPlayer);
     bool SetLobbySlotPlayer(PlayerID slot, bool player, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool SetLobbyBotDifficulty(PlayerID slot, int choice, PlayerID actor);
+    float LobbyBotBaseDifficulty(PlayerID slot) const;
     bool SwapLobbySlots(PlayerID first, PlayerID second, PlayerID actor = LobbyAuthority::InvalidPlayer);
     Json::Value SaveLobbySlots() const;
     bool ValidateLobbySlots(const Json::Value& saved) const;
@@ -1027,6 +1036,9 @@ class Online {
     void ReleaseMenuPause(PlayerID player);
     bool LobbyAllowAllPause() const { return lobby_allow_all_pause_; }
     const std::string& LobbyMode() const { return lobby_mode_; }
+    int LobbySaveSlot() const;
+    bool IsFreeForAll() const { return IsDeathmatch() && ModeSetting("og-online-deathmatch.ffa") != 0; }
+    bool IsDeathmatch() const { return lobby_mode_ == "deathmatch" || lobby_mode_ == "team_deathmatch"; }
     bool IsSurvivalMode() const { return lobby_mode_ == "survival"; }
     const std::string& LobbyCampaign() const { return lobby_campaign_; }
     const std::string& LobbyMap() const { return lobby_map_; }
@@ -1061,6 +1073,7 @@ class Online {
     std::unordered_map<CommonObjectID, int> mode_teams_;
     bool lobby_build_ = false;
     std::string lobby_mode_, lobby_campaign_, lobby_map_;
+    int remote_lobby_save_slot_ = -1;
     PlayerID next_local_player_id_ = 256;
     std::map<PlayerID, LobbySlot> lobby_slots_;
     bool lobby_auto_admission_ = true;

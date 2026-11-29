@@ -22,6 +22,7 @@ array<int> coop_start_slots;        //   and aschar.as weapon slot (_held_left .
 array<int> coop_seen_ids;           // guests' characters: first seen at
 array<float> coop_seen_times;
 array<int> coop_armed_ids;          // given their copies
+array<int> coop_saved_inventory;    // seats restored with their actual hands and belt
 
 array<int> coop_copy_owner;         // the copies made: whose, which slot, the item
 array<int> coop_copy_slot;
@@ -31,17 +32,17 @@ void CoopStoryUpdate() {
     if(!Online_IsHosting()) {
         return;
     }
-    if(coop_level_start < 0.0f) {
+    if(coop_host_char < 0 || !MovementObjectExists(coop_host_char)) {
+        int player = GetPlayerCharacterID();
+        if(player < 0) return;
+        coop_host_char = ReadCharacter(player).GetID();
         coop_level_start = the_time;
-        coop_host_char = GetPlayerCharacterID() == -1 ? -1 : ReadCharacter(GetPlayerCharacterID()).GetID();
-    }
-    if(coop_host_char == -1 || !MovementObjectExists(coop_host_char)) {
-        return;
     }
 
     // What the host's character holds as the level starts
     MovementObject@ host = ReadCharacterID(coop_host_char);
     if(the_time - coop_level_start < kCoopStartRead) {
+        if(coop_saved_inventory.find(coop_host_char) >= 0) return;
         for(int slot = 0; slot < 4; ++slot) {
             int item = host.GetArrayIntVar("weapon_slots", slot);
             if(item != -1 && ObjectExists(item) && coop_start_slots.find(slot) < 0 && coop_start_items.find(item) < 0) {
@@ -68,6 +69,14 @@ void CoopStoryUpdate() {
         if(id < 0 || !Online_CampaignIsMainCharacter(id) || id == coop_host_char || !MovementObjectExists(id) || coop_armed_ids.find(id) >= 0) {
             continue;
         }
+        if(states[k].is_bot) {
+            // Companions start with their own loadout. A recruited seat can
+            // receive its own purchased weapon as soon as it has a body.
+            MovementObject@ bot = ReadCharacterID(id);
+            if(bot.HasVar("coop_story_loadout_ready")) bot.SetBoolVar("coop_story_loadout_ready", true);
+            coop_armed_ids.insertLast(id);
+            continue;
+        }
         int seen = coop_seen_ids.find(id);
         if(seen < 0) {
             coop_seen_ids.insertLast(id);
@@ -78,8 +87,8 @@ void CoopStoryUpdate() {
             continue;
         }
         coop_armed_ids.insertLast(id);
-        if(!states[k].is_bot) CoopShield(id);  // bots keep their authored durability
-        CoopArm(id);
+        CoopShield(id);
+        if(coop_saved_inventory.find(id) < 0) CoopArm(id);
         MovementObject@ guest = ReadCharacterID(id);
         if(guest.HasVar("coop_story_loadout_ready")) guest.SetBoolVar("coop_story_loadout_ready", true);
     }
@@ -155,5 +164,6 @@ void CoopStoryMessage(const string &in token) {
         coop_seen_ids.resize(0);
         coop_seen_times.resize(0);
         coop_armed_ids.resize(0);
+        coop_saved_inventory.resize(0);
     }
 }

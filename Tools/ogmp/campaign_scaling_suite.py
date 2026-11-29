@@ -515,17 +515,30 @@ def campaign_first_level_reinforcements(ctx):
             code('SetKnockedOut(_dead);Ragdoll(_RGDL_LIMP);', actor)
 
     def inspect(sources, expected, phase):
-        wait(lambda: len(additions(sources)) == expected, phase + " receives its logarithmic reinforcements")
+        def deployed():
+            # Moving into range can start another authored conversation after
+            # the checkpoint dialogue. Reinforcements wait for it to finish.
+            if host.bridge.status()["dialogue_camera_control"]:
+                _skip(host)
+            return len(additions(sources)) == expected
+        wait(deployed, phase + " deploys its purchased reinforcements")
         current = {c["common_id"]: c for c in world()}
         added = additions(sources)
         for actor in added:
             original = current[actor["campaign_scaling_source"]]
             assert actor["char_path"] == original["char_path"], (phase, actor, original)
             assert actor["combat_stats"]["species"] == original["combat_stats"]["species"], (phase, actor)
-            assert math.isclose(actor["combat_stats"]["campaign_vitality_mult"], 1.4477375, abs_tol=1e-5), (phase, actor)
-            assert actor["combat_stats"]["campaign_ai_bonus"] == 0, "bots must not enable human-count AI scaling AI tiers"
-        assert all(math.isclose(current[source]["combat_stats"]["campaign_vitality_mult"], 1.4477375, abs_tol=1e-5)
-                   for source in sources), "ordinary tutorial rabbits were mistaken for bosses"
+        # Seven allied bots earn five points per authored rabbit. Each extra
+        # costs four, leaving only single-point endurance or power purchases.
+        fighters = [current[source] for source in sources] + added
+        def spent(actor):
+            stats = actor["combat_stats"]
+            assert stats["campaign_ai_bonus"] == 0
+            endurance = (stats["campaign_vitality_mult"] - 1) / .22
+            power = (stats["campaign_damage_mult"] - 1) / .025
+            assert abs(endurance - round(endurance)) < 1e-4 and abs(power-round(power)) < 1e-4
+            return round(endurance) + round(power)
+        assert sum(spent(actor) for actor in fighters) + len(added) * 4 == len(sources) * 5, phase
         metrics[phase] = [{k: c[k] for k in ("common_id", "campaign_scaling_source", "char_path", "pos")}
                           for c in added]
         return added
@@ -547,7 +560,7 @@ def campaign_first_level_reinforcements(ctx):
         checkpoint(1, 85, 2)
         code('ReadCharacterID(363).ReceiveScriptMessage("set_combat_allowed false");')
         near(363)
-        first = inspect([363], 3, "first_fight")
+        first = inspect([363], 1, "first_fight")
         assert not additions([70, 2207, 21]), "future encounter spawned early"
         defeat([363])
         time.sleep(0.7)
@@ -567,10 +580,10 @@ def campaign_first_level_reinforcements(ctx):
         for source in (70, 2207):
             code(f'ReadCharacterID({source}).ReceiveScriptMessage("set_combat_allowed false");')
         near(70)
-        second = inspect([70, 2207], 3, "later_fight")
+        second = inspect([70, 2207], 2, "later_fight")
         # The route is over65m from the first fight: finished bodies may be
         # reclaimed, so count births across phases rather than retained corpses.
-        assert len(first) + len(second) == 6, "later objective did not receive a fresh enemy budget"
+        assert len(first) + len(second) == 3, "later objective did not receive a fresh enemy budget"
         metrics["reinforcement_births"] = len(first) + len(second)
         assert not additions([21]), "a neutral civilian was duplicated as an enemy"
         assert probe(authored) == expected_goals, "the regression changed authored encounter definitions"

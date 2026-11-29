@@ -23,12 +23,21 @@ JSONValue ReadProfileJSON(const string &in value) {
 // A bounded dropdown keeps every entry reachable on the fixed-size Settings canvas.
 class ProfileDropdown : DropdownConfigurationBaseClass {
     array<string> ids;
-    string role, mod_id, setting_id, saved_label;
+    string role, mod_id, setting_id, saved_label, primary_name;
     int selected;
     ProfileDropdown(const string &in use, array<string> labels, array<string> values, int current,
                     const string &in mod = "", const string &in setting = "", const string &in current_label = "") {
         role = use; ids = values; selected = current; mod_id = mod; setting_id = setting; saved_label = current_label;
         @display_values = @labels;
+        if (role == "profile") primary_name = ReadProfileJSON(ProfileSettingsView())["primary"].asString();
+    }
+    IMDivider@ OptionControl(uint index) {
+        if (role != "profile") return null;
+        IMDivider row(DOHorizontal);
+        bool checked = ids[index] == primary_name;
+        ProfileCheckbox(row, "primary_" + ids[index], "Primary", checked,
+                        IMMessage("profile_primary", checked ? "" : ids[index]), 250);
+        return row;
     }
     void SetCurrentValue(IMText@ text) {
         current_option_index = max(0, min(int(display_values.length()) - 1, selected));
@@ -72,8 +81,8 @@ void ProfileAction(IMDivider@ row, const string &in label, IMMessage@ message, f
     row.append(cell);
 }
 
-void ProfileCheckbox(IMDivider@ parent, const string &in id, const string &in label, bool checked, IMMessage@ change) {
-    IMContainer cell("profile_checkbox_" + id, 850, 64);
+void ProfileCheckbox(IMDivider@ parent, const string &in id, const string &in label, bool checked, IMMessage@ change, float width = 850) {
+    IMContainer cell("profile_checkbox_" + id, width, 60);
     cell.setAlignment(CALeft, CACenter);
     IMDivider row(DOHorizontal);
     IMContainer box(52, 52);
@@ -86,7 +95,7 @@ void ProfileCheckbox(IMDivider@ parent, const string &in id, const string &in la
         box.addFloatingElement(mark, "check", vec2(2), 3);
     }
     row.append(box); row.appendSpacer(16);
-    IMText text(label, ProfileFont(label, button_font_small.size, 765, vec4(1)));
+    IMText text(label, ProfileFont(label, button_font_small.size, width-85, vec4(1)));
     text.setZOrdering(4); row.append(text);
     cell.setElement(row);
     cell.addLeftMouseClickBehavior(IMFixedMessageOnClick(change), "");
@@ -96,7 +105,8 @@ void ProfileCheckbox(IMDivider@ parent, const string &in id, const string &in la
 }
 
 void ProfileChooser(const string &in title, const string &in use, const array<string> &in labels,
-                    const array<string> &in ids, int selected) {
+                    const array<string> &in ids, int selected, IMDivider@ parent = null) {
+    if(parent is null) @parent = settings_content;
     if(ids.length() == 0) return;
     const int per_page = 7;
     int start = (selected / per_page) * per_page;
@@ -104,7 +114,7 @@ void ProfileChooser(const string &in title, const string &in use, const array<st
     for(int i = start; i < min(start + per_page, int(ids.length())); ++i) {
         visible_labels.insertLast(labels[i]); visible_ids.insertLast(ids[i]);
     }
-    AddDropDown(title, settings_content, DropdownConfiguration(ProfileDropdown(use, visible_labels, visible_ids, selected - start)));
+    AddDropDown(title, parent, DropdownConfiguration(ProfileDropdown(use, visible_labels, visible_ids, selected - start)));
     if(ids.length() <= per_page) return;
     IMDivider pages(DOHorizontal);
     IMMessage previous("profile_choose_page", use), next("profile_choose_page", use);
@@ -113,7 +123,7 @@ void ProfileChooser(const string &in title, const string &in use, const array<st
     ProfileAction(pages, "Previous", previous, 200, false, start != 0);
     ProfileAction(pages, "More", next,
                   280, false, start+per_page < int(ids.length()));
-    settings_content.append(pages);
+    parent.append(pages);
 }
 
 void CosmeticCard(IMDivider@ row, JSONValue &in option, const string &in category, bool owned, bool selected) {
@@ -233,7 +243,14 @@ void AddProfilesScreen() {
         for(int i = 0; i < int(catalog["names"].size()); ++i) names.insertLast(catalog["names"][i].asString());
         int name_index = max(0, names.find(settings_profile));
         settings_profile = names.length() > 0 ? names[name_index] : "";
-        ProfileChooser("Profiles", "profile", names, names, name_index);
+        DualColumns profiles("profile_selection", 900);
+        ProfileChooser("Profiles", "profile", names, names, name_index, profiles.left);
+        if(settings_profile != "") {
+            bool primary = catalog["primary"].asString() == settings_profile;
+            ProfileCheckbox(profiles.right, "primary", "Primary profile", primary,
+                            IMMessage("profile_primary", primary ? "" : settings_profile));
+        }
+        settings_content.append(profiles.main);
         IMDivider actions(DOHorizontal);
         ProfileAction(actions, "New profile", IMMessage("profile_editor", "create"), 260);
         if(settings_profile != "") {
@@ -242,9 +259,6 @@ void AddProfilesScreen() {
         }
         settings_content.append(actions);
         if(settings_profile != "") {
-            bool primary = catalog["primary"].asString() == settings_profile;
-            ProfileCheckbox(settings_content, "primary", "Use for solo Play", primary,
-                            IMMessage("profile_primary", primary ? "" : settings_profile));
             JSONValue view = ReadProfileJSON(ProfileView(settings_profile)), cats = catalog["categories"];
             DrawProfileRolls(view);
             array<string> ids, labels;
@@ -382,7 +396,8 @@ void ProcessProfileSettings(IMMessage@ msg) {
         if(!ProfileEdit(msg.getString(0), settings_profile, "", "")) profile_notice = "This roll is unavailable.";
         else profile_notice = "";
     } else if(action == "profile_primary") {
-        if(!ProfileEdit("primary", msg.getString(0), "", "")) profile_notice = "Could not save the solo profile.";
+        CloseAllOptionMenus();
+        if(!ProfileEdit("primary", msg.getString(0), "", "")) profile_notice = "Could not save the primary profile.";
     } else if(action == "profile_card_page") settings_skin_page += msg.getInt(0);
     else if(action == "profile_mod_tab") { settings_mod_tab = msg.getInt(0); settings_mod_page = 0; }
     else if(action == "profile_mod_page") settings_mod_page += msg.getInt(0);

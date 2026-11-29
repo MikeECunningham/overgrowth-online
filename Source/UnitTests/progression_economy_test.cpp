@@ -87,8 +87,14 @@ template<> template<> void xp_test::test<4>() {
     ensure_equals("maximum Luck guarantees a choice", FreeRewardChance(kMaxRank), 1.);
     ensure_equals("aggregate Luck never exceeds certainty", FreeRewardChance(kMaxRank + 1), 1.);
     const double baseline = FreeRewardBudget(0, 2400);
-    ensure("base Luck favors ordinary buffs", FreeRewardWeight(16, baseline) > .99);
-    ensure("base Luck makes recruits exceptional", FreeRewardWeight(2400, baseline) < .000001);
+    ensure("base Luck favors ordinary buffs", FreeRewardWeight(16, baseline) > .89);
+    ensure("base Luck keeps recruits rare", FreeRewardWeight(2400, baseline) < .025);
+    for (double price : {16., 250., 1500.}) {
+        const double odds_against = 1. / FreeRewardWeight(price, baseline) - 1.;
+        const double twice_price = 1. / FreeRewardWeight(price * 2, baseline) - 1.;
+        ensure("doubling price increases the relative penalty slightly more than twofold",
+               twice_price > 2.2 * odds_against && twice_price < 2.4 * odds_against);
+    }
     const auto relative_weight = [](int luck) {
         const double budget = FreeRewardBudget(luck, 2400);
         return FreeRewardWeight(2400, budget) / FreeRewardWeight(16, budget);
@@ -100,7 +106,7 @@ template<> template<> void xp_test::test<4>() {
     const double budget = FreeRewardBudget(20, 2400);
     ensure_equals("rank 20 reaches the first recruit price", budget, 2400.);
     ensure_equals("recruit weight at rank 20", FreeRewardWeight(2400, budget), .5);
-    ensure("repeat recruits still rarer at rank 20", FreeRewardWeight(5400, budget) < .01);
+    ensure("repeat recruits still rarer at rank 20", FreeRewardWeight(5400, budget) < .28);
     ensure_equals("reward values respect modded recruit price", FreeRewardBudget(20, 3600), 3600.);
 }
 

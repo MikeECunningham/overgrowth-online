@@ -51,10 +51,16 @@ def profile_menus(ctx):
         click('cosmetic_outfit.rabbit_guard')
         profile = lambda: json.loads(g.probe('ProfileView(settings_profile)'))
         assert profile()['selected']['outfit.rabbit'] == 'guard'
+        primary = lambda: json.loads(g.probe('ProfileSettingsView()'))['primary']
+        assert primary() == name
         click('profile_checkbox_primary')
-        assert json.loads(g.probe('ProfileSettingsView()'))['primary'] == name
+        assert not primary()
         click('profile_checkbox_primary')
-        assert not json.loads(g.probe('ProfileSettingsView()'))['primary']
+        assert primary() == name
+        click('Profiles', 'gui_elements')
+        click('profile_checkbox_primary_' + name, 'sub_controller_items')
+        assert not primary()
+        click('profile_checkbox_primary')
         click('Category_Mod settings')
         click('profile_action_Friendly Progression')
         click('profile_checkbox_meta_progression')
@@ -125,6 +131,8 @@ def profile_menus(ctx):
             content_right = right - (14 if child['max_scroll_y'] else 0)
             assert left <= box[0] < box[2] <= content_right and top <= box[1] < box[3] <= bottom, (kind,box,child)
             return box
+        assert not row()['guest'] and row()['name'] == name
+        assert g.probe(f'LobbyProfileEdit({seat},"select","","")') == 'true'
         for kind in ('cosmetic', 'upgrade'):
             g.wait(lambda:button_rect(kind), f'guest has a {kind} roll button')
         assert row()['guest'] and not row()['can_roll'] and not row()['can_roll_upgrade']

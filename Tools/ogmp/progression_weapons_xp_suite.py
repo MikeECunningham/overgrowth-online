@@ -32,6 +32,8 @@ def progression_weapons_xp(ctx):
                 try:
                     diagnostic[peer.name] = {"status": peer.bridge.status(),
                         "players": [data(peer, row["id"]) for row in _rows(peer) if not row["bot"]]}
+                    if "broadsword" in label:
+                        diagnostic[peer.name]["world"] = peer.bridge.call("state")
                 except Exception as error:
                     diagnostic[peer.name] = str(error)
             (Path(ctx.out_dir) / "progression_failure.json").write_text(json.dumps(diagnostic, indent=2), encoding="utf-8")
@@ -163,8 +165,8 @@ def progression_weapons_xp(ctx):
     wait(lambda: accumulated_rewards(host, host_player) and accumulated_rewards(guest, guest_player),
          "both wallets can earn beyond the forecast while green fill still allows for remaining enemies")
     cards = {card["id"]: card for card in view(host, host_player)["cards"]}
-    assert cards["staff"]["label"] == "Staff" and cards["staff"]["cost"] == 500
-    assert cards["broadsword"]["label"] == "Broadsword" and cards["broadsword"]["cost"] == 1480
+    assert cards["staff"]["label"] == "Staff" and cards["staff"]["cost"] == 750
+    assert cards["broadsword"]["label"] == "Broadsword" and cards["broadsword"]["cost"] == 1500
     assert readout(host)["columns"] and not readout(guest)["columns"]
     assert list(cards).index("dagger") < list(cards).index("rat_blade") < list(cards).index("staff") < list(cards).index("spear")
     equipment_view = view(host,host_player)
@@ -175,11 +177,12 @@ def progression_weapons_xp(ctx):
     assert categories.isdisjoint({"flint_knife_c2", "cinder_knife", "cinder_spear", "cinder_sword",
                                   "cinder_broadsword", "cinder_scabbard"})
     assert {"glaive", "cinder_glaive", "metal_macuahuitl", "glass_macuahuitl", "dog_hammer", "pole_hammer"} <= categories
-    assert cards["spear"]["cost"] == 1000 and cards["sword"]["cost"] == 1200
+    assert all(cards[k]["cost"] == max(cards[w]["cost"] for w in categories) == 1500
+               for k in ("spear", "glaive", "sword", "rapier", "bastard_sword", "broadsword"))
     daggers = {"dagger", "throwing_knife", "flint_knife", "dog_knife", "main_gauche", "gabenife", "rat_blade", "stone_knife"}
-    assert {key for key in categories if cards[key]["cost"] == 350} == daggers
-    assert all(cards[key]["cost"] >= 450 for key in categories - daggers)
-    assert [cards[key]["cost"] for key in ("dog_scabbard", "tool_awl", "torch", "rat_machete", "dog_hammer")] == [450, 475, 475, 600, 1320]
+    assert {key for key in categories if cards[key]["cost"] == 250} == daggers
+    assert all(cards[key]["cost"] >= 600 for key in categories - daggers)
+    assert [cards[key]["cost"] for key in ("dog_scabbard", "tool_awl", "torch", "rat_machete", "dog_hammer")] == [600, 650, 650, 850, 1320]
     for peer, player in ((host, host_player), (guest, guest_player)):
         assert [item["slot"] for item in view(peer, player)["inventory"]] == ["Left hand","Right hand","Left belt","Right belt"]
     host.bridge.call("input", controller=0, hold={"menu_scroll_down": 1}, steps=-1)
@@ -196,10 +199,10 @@ def progression_weapons_xp(ctx):
         return next((r for r in view(peer,guest_player)["inventory"] if r.get("label")=="Rat machete"), None)
     wait(lambda: machete(host) and machete(guest), "both peers list a supplied belt weapon")
     item = machete(guest)
-    assert item["slot"] == "Left belt" and item["price"] == cards["rat_machete"]["cost"]
+    assert item["slot"] == "Left belt" and item["price"] == cards["rat_machete"]["cost"] / 2
     before = view(guest,guest_player)["held"]
     action(guest,guest_player,"sell",item["sell_key"])
-    wait(lambda: not machete(guest) and view(guest,guest_player)["held"] == before + item["price"], "remote full-price sale")
+    wait(lambda: not machete(guest) and view(guest,guest_player)["held"] == before + item["price"], "remote half-price sale")
     action(guest,guest_player,"sell",item["sell_key"])
     assert not view(host,guest_player)["owned_rat_machete"]
     for key in ("staff", "broadsword", "dog_knife", "bone_health", "armor_3"):
@@ -222,18 +225,47 @@ def progression_weapons_xp(ctx):
          readout(host).get("stats_drawn"), "upgraded gameplay stats column stays visible")
     wait(lambda: math.isclose(view(host, host_player)["stats"]["armor_rating"], .0325, abs_tol=.0001),
          "gameplay armor readout follows the actual worn wood plate")
+    armor_stats = view(host,host_player)["stats"]
+    assert armor_stats["armor_mode"] == 2 and math.isclose(armor_stats["armor_reduction"], 1 - 1/1.0325, abs_tol=.0001)
     ctx.shot(host, "gameplay_stats_and_reward_bars")
     _code(host, 'ProgressionBeginShop(false);')
     belt = view(host,host_player)["inventory"]
     issued = next(i for i in belt if i.get("label") == "Broadsword")
-    assert any(i.get("label") == "Cinderbreathe knife" and i["price"] == cards["dog_knife"]["cost"] for i in belt)
-    before = view(host,host_player)["held"]
-    action(host,host_player,"sell",issued["sell_key"])
-    sold = view(host,host_player)
-    assert sold["held"] == before + issued["price"] and not sold["owned_broadsword"] and sold["big_weapon"] == 0
-    assert not data(host,host_player,action="sell",key=issued["sell_key"])["submitted"]
-    assert not any(i.get("label") == "Broadsword" for i in sold["inventory"])
-    action(host,host_player,"buy","broadsword")
+    assert issued["purchased"] and "sell_key" not in issued
+    assert any(i.get("label") == "Cinderbreathe knife" and i.get("purchased") for i in belt)
+    wait(lambda: view(guest,guest_player).get("shop_open"), "guest sees reopened shop")
+    assert view(host,host_player)["can_sell_floor"] and not view(guest,guest_player)["can_sell_floor"]
+    assert not data(guest,guest_player,action="sell_floor")["submitted"]
+    hero = avatar(host_player)
+    physical = issued["item"]
+    _code(host, f'this_mo.DetachItem({physical});NotifyItemDetach({physical});', hero)
+    # Sweep existing world loot first, then isolate the payout for one copy
+    # of the same model as the dropped purchase.
+    data(host,host_player,action="sell_floor")
+    empty = view(host,host_player)
+    assert empty["floor_sale_count"] == 0 and empty["floor_sale_price"] == 0
+    before = empty["held"]
+    peer_before = view(host,guest_player)["held"]
+    drop = host.bridge.call("spawn",path="Data/Items/DogWeapons/DogBroadSword.xml",pos=character(host_player)["pos"])["object_id"]
+    quote = view(host,host_player)
+    assert quote["floor_sale_count"] == 1 and quote["floor_sale_price"] == cards["broadsword"]["cost"] / 10
+    host.bridge.call("key", key="F")
+    wait(lambda: view(host,host_player)["floor_sale_count"] == 0, "F sells loose weapons in the individual shop")
+    assert view(host,host_player)["held"] == before + cards["broadsword"]["cost"] / 10
+    assert view(host,guest_player)["held"] == peer_before
+    assert not data(host,host_player,action="sell_floor")["submitted"]
+    for peer in peers:
+        wait(lambda: physical in {i["common_id"] for i in peer.bridge.call("state")["items"]}
+             and drop not in {i["common_id"] for i in peer.bridge.call("state")["items"]},
+             "only the loose non-purchased copy was removed")
+    _code(host,f'ReadObjectFromID({hero}).AttachItem(ReadObjectFromID({physical}),_at_grip,false);')
+    def picked_up():
+        return next((i for i in view(host,host_player)["inventory"] if i["item"] == physical), None)
+    pickup = wait(picked_up,"recover purchased broadsword")
+    assert pickup["purchased"] and "sell_key" not in pickup
+    slot = next(n for n,i in enumerate(view(host,host_player)["inventory"]) if i["item"] == physical)
+    assert not data(host,host_player,action="sell",key=f"sell_{slot}_{physical}_broadsword")["submitted"]
+    assert view(host,host_player)["owned_broadsword"]
     action(host, host_player, "equip", "staff")
     ready()
     _code(host, 'level.SendMessage("reset");')
@@ -248,18 +280,27 @@ def progression_weapons_xp(ctx):
     wait(lambda: all(peer.bridge.status()["online"]["lobby_waiting"] for peer in peers), "return to lobby")
     _code(host, f'LobbySetSelection("{ARENA}","{ARENA}","{ARENA_MAP}",false);'
           f'LobbySetForceTeams(true);LobbySetPlayerTeam({host_player},1);LobbySetPlayerTeam({guest_player},2);'
-          'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_timer",0);'
+          'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_shared",0);'
+          'LobbySetModeSetting("progression_gain_round",1);LobbySetModeSetting("progression_timer",0);'
           'LobbyStart();', "menu")
     for peer in peers:
         _ready(peer)
-    wait(lambda: phase() == 2, "Arena reaches actual first fight")
+    wait(lambda: phase() == 2, "Arena reaches actual first fight", 90)
     assert arena_probe("roster.length()") == "2", "manual teams avoid temporary template fighters"
     wait(lambda: all(view(peer, player).get("xp_scale", {}).get("encounter_label") == "Current match"
                      for peer, player in ((host, host_player), (guest, guest_player))),
          "Arena purple denominator follows its actual match roster")
     arena_code('max_points=2;')
+    assert view(host,host_player)["stats"]["bone_health_rank"] == 0
+    assert view(host,host_player)["held"] == 0
+    _code(host, f'array<int> winners={{{avatar(host_player)}}};'
+          'for(int k=0;k<100;++k){ProgressionArenaWin(winners,false);ProgressionResetAttempt();}'
+          'ProgressionBeginShop(false);')
+    action(host,host_player,"buy","broadsword")
+    action(host,host_player,"buy","staff")
+    ready()
     wait(lambda: all("staffbasic.xml" in files(host_player, peer) for peer in peers),
-         "staff loadout works through Arena deployment")
+         "new Arena purchases equip on both peers")
 
     def knock_guest():
         _code(guest, 'this_mo.static_char=false;invincible=false;ko_shield=0;TakeDamage(10);',
@@ -381,8 +422,11 @@ def progression_inventory_save(ctx):
     _code(source, 'LobbyBeginHost();'
           f'LobbySetSelection("{CAMPAIGN}","{CAMPAIGN}","Data/Levels/{FIRST}",false);'
           'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_shared",0);'
+          'LobbySetModeSetting("progression_gain_checkpoint",1);'
           'LobbySetModeSetting("progression_timer",0);LobbyStart();', "menu")
     _ready(source, FIRST)
+    started = source.bridge.status()["game_time"]
+    wait(source, lambda: source.bridge.status()["game_time"] >= started + 1, "opening dialogue accepts input")
     _skip(source)
     staff = next(item for item in source.bridge.call("state")["items"]
                  if item["file"].lower().endswith("/staffbasic.xml"))
@@ -390,6 +434,7 @@ def progression_inventory_save(ctx):
     if staff["held_by"] != -1:
         _code(source, f'this_mo.DetachItem({staff["id"]});NotifyItemDetach({staff["id"]});', staff["held_by"])
     _code(source, f'ReadObjectFromID({hero}).AttachItem(ReadObjectFromID({staff["id"]}),_at_grip,false);'
+          'for(int n=1;n<=20;++n)ProgressionCheckpoint(n,483);'
           'ProgressionBeginShop(false);')
     wait(source, lambda: any(i.get("label") == "Staff" for i in shop(source)["inventory"]), "authored staff in hand")
     account = shop(source)
@@ -428,7 +473,7 @@ def progression_inventory_save(ctx):
                                  for i in loaded.bridge.call("state")["items"]), "sold world staff stays gone")
 
     def drag_rail(x):
-        for y, buttons in ((185, 0), (185, 1), (420, 1), (420, 0)):
+        for y, buttons in ((235, 0), (235, 1), (450, 1), (450, 0)):
             loaded.bridge.call("pointer", x=x, y=y, buttons=buttons)
             time.sleep(.15)
 

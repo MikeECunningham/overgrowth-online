@@ -1295,6 +1295,7 @@ void ShowLocal(const string &in text) {
 }
 
 void SendScore() {
+    SetScoreboardObjective("Arena round " + round_number + "    First to " + max_points + " points");
     string msg = "ohl arena score " + max_points;
     for(uint k = 0; k < roster.length(); ++k) {
         msg += " #" + roster[k] + " " + points[k];

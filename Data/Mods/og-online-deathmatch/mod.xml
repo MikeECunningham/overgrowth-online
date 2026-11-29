@@ -1,0 +1,20 @@
+<Mod>
+    <Id>og-online-deathmatch</Id>
+    <Name>Deathmatch</Name>
+    <Author>Overgrowth Online</Author>
+    <Description>Free-for-all and team deathmatch on freeplay maps.</Description>
+    <Thumbnail>Data/Images/deathmatch.jpg</Thumbnail>
+    <Category>Gameplay</Category><Version>1.0</Version><SupportedVersion>0.41.36</SupportedVersion>
+    <EnabledByDefault>true</EnabledByDefault><SupportsOnline>true</SupportsOnline><NeedsRestart>false</NeedsRestart>
+    <Session feature="deathmatch" network_version="2">
+        <LobbySetting key="og-online-deathmatch.limit" label="Kills to win" modes="deathmatch" default="2">
+            <Choice>5</Choice><Choice>10</Choice><Choice>25</Choice><Choice>50</Choice><Choice>100</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-deathmatch.lives" label="Death budget" modes="deathmatch" default="0">
+            <Choice>Unlimited</Choice><Choice>1</Choice><Choice>2</Choice><Choice>3</Choice><Choice>5</Choice><Choice>10</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-deathmatch.ffa" label="Free for all" default="0" modes="deathmatch">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+    </Session>
+</Mod>

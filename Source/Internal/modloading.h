@@ -116,6 +116,7 @@ class ModInstance {
         fixed_string<MOD_LEVEL_TITLE_MAX_LENGTH> title;
         fixed_string<MOD_LEVEL_THUMBNAIL_MAX_LENGTH> thumbnail;
         fixed_string<MOD_LEVEL_PATH_MAX_LENGTH> path;
+        std::string AssetPath() const;
         bool completion_optional;
         bool supports_online;
         bool requires_online;

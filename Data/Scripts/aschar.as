@@ -160,6 +160,8 @@ float plant_rustle_delay = 0.0f;
 float in_plant = 0.0f;
 
 // Delayed wounds may outlive a newer attack from a different fighter.
+#include "combat_credit.as"
+
 class ProgressionWound {
     int attacker;
     float remaining;
@@ -184,6 +186,7 @@ void RecordBleeding(float damage, float available_health) {
         damage -= taken;
         available_health -= applied;
         if(knocked_out == _awake && applied > 0.0f) {
+            ScoreDamage(wound.attacker,true,applied,available_health+applied);
             wound.applied += applied;
             if(available_health <= 0.0f) progression_bleed_defeater = wound.attacker;
         }
@@ -243,6 +246,7 @@ float p_ear_size;
 int progression_health = 0, progression_flesh_health = 0, progression_damage = 0, progression_fall_resistance = 0, progression_speed = 0;
 int progression_stealth_passive = 0, progression_stealth_active = 0;
 int progression_ai = -1;
+float lobby_bot_difficulty = -1.0f;
 int progression_armor_regions = 0;
 bool coop_story_loadout_ready = false;
 float equipped_damage_factor = 1.0f;
@@ -324,6 +328,7 @@ vec3 target_tilt(0.0f);
 vec3 tilt(0.0f);
 
 float queue_impact_damage = 0.0f;
+int queued_throw_source = -1;
 float stance_move_fade = 0.0f;
 float stance_move_fade_val = 0.0f;
 
@@ -1298,16 +1303,16 @@ void ResolveItemImpact(string material, vec3 point, int id, int type) {
     if(species != _dog || io.GetLabel() == "spear" || io.GetLabel() == "big_sword") {
         if(type == 2) {
             if(IsAggro() == 0 || io.GetLabel() != "knife") {
-                TakeBloodDamage(2.0f);
+                TakeBloodDamage(2.0f, item_attacker);
             } else {
-                TakeBloodDamage(RangedRandomFloat(0.6, 1.4));
+                TakeBloodDamage(RangedRandomFloat(0.6, 1.4), item_attacker);
                 ko_shield = max(0, ko_shield - 2);
             }
         } else {
-            TakeDamage(force_len / 30.0f);
+            TakeDamage(force_len / 30.0f, item_attacker);
 
             if(type == 1) {
-                TakeBloodDamage(force_len / 50.0f);
+                TakeBloodDamage(force_len / 50.0f, item_attacker);
             }
         }
 
@@ -1433,7 +1438,7 @@ void Collided(float posx, float posy, float posz, float impulse, float hardness)
         }
 
         ragdoll_air_start = time;
-        TakeDamage(damage);
+        TakeDamage(damage, queue_impact_damage > 0.0f ? queued_throw_source : -1);
 
         if(old_knocked_out == _awake && knocked_out == _unconscious) {
             string sound = "Data/Sounds/hit/hit_medium_juicy.xml";
@@ -1456,7 +1461,7 @@ void Collided(float posx, float posy, float posz, float impulse, float hardness)
         vec3 pos(posx, posy, posz);
 
         if(queue_impact_damage > 0.0f) {
-            TakeDamage(queue_impact_damage);
+            TakeDamage(queue_impact_damage, queued_throw_source);
             queue_impact_damage = 0.0f;
 
             if(g_is_throw_trainer) {
@@ -1774,6 +1779,13 @@ void SetTargetID(int id) {
 }
 
 void MovementObjectDeleted(int id) {
+    if (queued_throw_source == id) queued_throw_source = -1;
+    for (uint i = 0; i < progression_wounds.length(); ++i) {
+        if (progression_wounds[i].attacker == id) progression_wounds[i].attacker = -1;
+    }
+    for (uint i = 0; i < score_wounds.length(); ++i) {
+        if (score_wounds[i].source == id) score_wounds[i].source = -1;
+    }
     if(id == tether_id) {
         SetTetherID(-1);
         UnTether();
@@ -2571,6 +2583,10 @@ void UpdateMouth(const Timestep &in ts) {
 bool was_controlled = false;
 bool was_editor_mode = false; 
 void Update(int num_frames) {   
+    if(score_wounds.length()>0) {
+        ObserveScoreHealth(false, temp_health);
+        ObserveScoreHealth(true, blood_health);
+    }
     if(coop_cutscene_hold) {
         this_mo.velocity = vec3(0.0f);
         return;
@@ -3232,7 +3248,7 @@ void Update(int num_frames) {
 
     if(being_executed == FINISHING_THROAT_CUT) {
         int other_id = tether_id;
-        CutThroat();
+        CutThroat(other_id);
         vec3 impulse = this_mo.GetFacing() * 1000.0f;
         this_mo.rigged_object().ApplyForceToRagdoll(impulse, this_mo.rigged_object().GetIKChainPos("head", 1));
         ReadCharacterID(other_id).Execute("ChokedOut(" + this_mo.getID() + ", " + CHOKE_KNIFE_CUT + ");");
@@ -3381,6 +3397,13 @@ void EndAnim() {
 }
 
 void RecoverPartialHealth(float fraction) {
+    if (knocked_out != _awake) {
+        RecoverHealth();
+        cut_throat = false;
+        permanent_health = temp_health = blood_health = block_health = fraction;
+        blood_amount = _max_blood_amount * fraction;
+        return;
+    }
     permanent_health = mix(permanent_health, 1.0f, fraction);
     temp_health = mix(temp_health, 1.0f, fraction);
     blood_health = mix(blood_health, 1.0f, fraction);
@@ -3392,11 +3415,12 @@ void RecoverPartialHealth(float fraction) {
 }
 
 void RecoverHealth() {
+    score_wounds.resize(0);
     if(knocked_out != _awake) {
         fall_death = false;  // (a fall death zone's: up again, the next landing would kill. A level reset clears it offline)
     }
-    SetKnockedOut(_awake);
     blood_health = 1.0f;
+    SetKnockedOut(_awake);
     block_health = 1.0f;
     blood_damage = 0.0f;
     if(progression_wounds.size() > 0) FlushWoundXP(progression_wounds[0]);
@@ -3427,13 +3451,14 @@ void Recover() {
     ClearTemporaryDecals();
 }
 
-void CutThroat() {
+void CutThroat(int source = -1) {
     if(!cut_throat) {
         string sound = "Data/Sounds/weapon_foley/cut/flesh_hit.xml";
         PlaySoundGroup(sound, this_mo.position, _sound_priority_very_high);
 
         spurt_sound_delay = _spurt_delay_amount * 0.24f;
         cut_throat = true;
+        ScoreDamage(source, true, max(0.0f, blood_health), blood_health);
         blood_amount = _max_blood_amount;
         last_blood_particle_id = 0;
         SetKnockedOut(_dead);
@@ -4306,7 +4331,7 @@ void HandleTethering(const Timestep &in ts) {
             // attack damage supplies the opposing side of the choke contest.
             float choke_rate = mix(0.7f, 0.3f, game_difficulty) + (species == _rat ? 0.4f : 0.0f);
             float strength = char.HasVar("p_attack_damage_mult") ? char.GetFloatVar("p_attack_damage_mult") : 1.0f;
-            TakeDamage(ts.step() * choke_rate * strength);
+            TakeDamage(ts.step() * choke_rate * strength,tether_id);
 
             if(knocked_out != _awake) {
                 this_mo.MaterialEvent("choke_fall", this_mo.position);
@@ -5347,6 +5372,7 @@ int WasGrabbed(const vec3 &in dir, const vec3 &in pos, int attacker_id) {
     hit_reaction_anim_set = true;
     hit_reaction_thrown = true;
     queue_impact_damage += 0.25f;
+    queued_throw_source = attacker_id;
     flip_info.EndFlip();
 
     if(tethered == _TETHERED_REARCHOKED) {
@@ -5706,7 +5732,7 @@ void TakeSharpDamage(float sharp_damage, vec3 pos, int attacker_id, bool allow_h
 
     this_mo.rigged_object().anim_client().AddLayer("Data/Animations/r_painflinch.anm", 8.0f, 0);
     int old_knocked_out = knocked_out;
-    TakeBloodDamage(sharp_damage);
+    TakeBloodDamage(sharp_damage,attacker_id);
 
     if(attack_getter2.HasCutPlane()) {
         vec3 cut_plane_local = attack_getter2.GetCutPlane();
@@ -6366,11 +6392,11 @@ void HandleRagdollImpactImpulse(const vec3 &in impulse, const vec3 &in pos, floa
     this_mo.rigged_object().ApplyForceToRagdoll(impulse, pos);
     block_health = 0.0f;
     PossibleHeadBleed(damage);
-    TakeDamage(damage);
+    TakeDamage(damage,attacked_by_id);
 
     if(startled && knocked_out == _awake) {
         PossibleHeadBleed(damage);
-        TakeDamage(damage);
+        TakeDamage(damage,attacked_by_id);
     }
 
     temp_health = max(0.0f, temp_health);
@@ -6382,11 +6408,11 @@ void HandleRagdollImpactImpulseLine(const vec3 &in impulse, const vec3 &in pos, 
     this_mo.rigged_object().ApplyForceLineToRagdoll(impulse, pos, line_dir);
     block_health = 0.0f;
     PossibleHeadBleed(damage);
-    TakeDamage(damage);
+    TakeDamage(damage,attacked_by_id);
 
     if(startled && knocked_out == _awake) {
         PossibleHeadBleed(damage);
-        TakeDamage(damage);
+        TakeDamage(damage,attacked_by_id);
     }
 
     temp_health = max(0.0f, temp_health);
@@ -6519,12 +6545,16 @@ void SetKnockedOut(int val) {
     if(val != _awake && knocked_out == _awake) {
         if(progression_wounds.size() > 0) FlushWoundXP(progression_wounds[0]);
         int attacker = progression_bleed_defeater >= 0 ? progression_bleed_defeater : attacked_by_id;
+        RecordScoreDefeat();
         ProgressionReportHit(this_mo.GetID(), attacker, 0.0f, true);
         progression_bleed_defeater = -1;
         knocked_out_time = the_time;
     }
 
-    if(val == _awake && knocked_out != _awake) ProgressionReportRecovery(this_mo.GetID());
+    if(val == _awake && knocked_out != _awake) {
+        ReportMatchRecovery(this_mo.GetID());
+        ProgressionReportRecovery(this_mo.GetID());
+    }
     knocked_out = val;
 
     if(val == _dead || blood_health <= 0.0f ) {
@@ -6545,9 +6575,6 @@ void SetKnockedOut(int val) {
         }
     }
 
-    if (Online_IsHosting() && (val == _unconscious || val == _dead)) {
-        Online_SendKillMessage(this_mo.GetID(), attacked_by_id);
-    }
 }
 
 int on_fire_loop_handle = -1;
@@ -6978,7 +7005,7 @@ void CharacterDefeated() {
 
 float last_damaged_time = 0.0;
 
-void TakeDamage(float how_much) {
+void TakeDamage(float how_much, int score_source = -1) {
     last_damaged_time = time;
 
 
@@ -6999,6 +7026,7 @@ void TakeDamage(float how_much) {
         }
 
         float effective_damage = min(max(0.0f, temp_health), max(0.0f, how_much));
+        ScoreDamage(score_source,false,effective_damage,temp_health);
         temp_health -= how_much;
         permanent_health -= how_much * _permananent_damage_mult;
         if(knocked_out == _awake && effective_damage > 0.0f)
@@ -7026,7 +7054,7 @@ void TakeDamage(float how_much) {
 
 }
 
-void TakeBloodDamage(float how_much) {
+void TakeBloodDamage(float how_much, int score_source = -1) {
     last_damaged_time = time;
 
     if(this_mo.controlled) {
@@ -7038,6 +7066,7 @@ void TakeBloodDamage(float how_much) {
 
     if(invincible == false) {
         float effective_damage = min(max(0.0f, blood_health), max(0.0f, how_much));
+        ScoreDamage(score_source,true,effective_damage,blood_health);
         blood_health -= how_much;
         if(knocked_out == _awake && effective_damage > 0.0f)
             ProgressionReportHit(this_mo.GetID(), attacked_by_id, effective_damage, false);
@@ -7060,7 +7089,7 @@ void TakeDelayedBloodDamage(float how_much) {
     // even if the attacker leaves or the victim is struck by someone else.
     how_much *= p_damage_multiplier * equipped_damage_factor / ProgressionDurabilityMultiplier(progression_flesh_health);
     blood_damage += how_much;
-    if(how_much > 0.0f && ProgressionEnabled()) {
+    if(how_much > 0.0f) {
         uint count = progression_wounds.size();
         if(count > 0 && progression_wounds[count - 1].attacker == attacked_by_id) {
             progression_wounds[count - 1].remaining += how_much;
@@ -7213,10 +7242,10 @@ void WeaponRemovedFromBody(int weapon_id, int remover_id) {
 
     if(knocked_out != _dead) {
         if((species == _wolf || species == _dog) && ko_shield > 1) {
-            TakeBloodDamage(0.1f);
+            TakeBloodDamage(0.1f, remover_id);
             ko_shield = max(0, ko_shield - 1);
         } else {
-            TakeBloodDamage(100.0f);
+            TakeBloodDamage(100.0f, remover_id);
             ko_shield = 0;
 
             if(remover_id != -1 && ObjectExists(remover_id) && ReadCharacterID(remover_id).controlled) {
@@ -15753,7 +15782,7 @@ void CampaignApplyAuthoredScaling() {
     if(!campaign_authored_valid) CampaignRememberAuthoredParameters();
     p_damage_multiplier = campaign_authored_resistance / campaign_vitality_mult;
     p_attack_damage_mult = campaign_authored_damage * campaign_damage_mult * ProgressionDamageMultiplier(progression_damage);
-    float movement_multiplier = p_speed_mult * ProgressionSpeedMultiplier(progression_speed);
+    float movement_multiplier = p_speed_mult * ProgressionSpeedMultiplier(progression_speed) * (1.0f + 3.0f * campaign_ai_bonus);
     run_speed = _base_run_speed * movement_multiplier;
     true_max_speed = _base_true_max_speed * movement_multiplier;
     // Restore all authored values first. AI scaling does not stack defense,
@@ -15766,9 +15795,11 @@ void CampaignApplyAuthoredScaling() {
     g_throw_counter_probability = campaign_authored_throw_counter;
     g_weapon_catch_skill = campaign_authored_weapon_catch;
     campaign_ai_tweak = 0;
-    if(campaign_ai_bonus <= 0.0f || Online_IsPlayerCharacter(this_mo.GetID())) return;
-    uint identity = uint(Online_ToSharedID(this_mo.GetID())) * uint(1664525) + uint(1013904223);
-    if((identity & uint(7)) != 0) return;  // only one in eight stable shared IDs
+    if(campaign_ai_bonus <= 0.0f) return;
+    uint seed = uint(Online_ToSharedID(this_mo.GetID()));
+    if (params.HasParam("Survival Loadout Seed")) seed = uint(params.GetInt("Survival Loadout Seed"));
+    else if (params.HasParam("Campaign Scaling Seed")) seed = uint(params.GetInt("Campaign Scaling Seed"));
+    uint identity = seed * uint(1664525) + uint(1013904223);
     int trait = 1 + int((identity >> 3) % uint(3));
     // An explicit authored zero/one remains exact, including training actors.
     if(trait == 1 && p_aggression > 0.0f && p_aggression < 1.0f) {
@@ -15784,6 +15815,7 @@ void CampaignApplyAuthoredScaling() {
 }
 
 float ActorBaseDifficulty() {
+    if(lobby_bot_difficulty >= 0.0f) return lobby_bot_difficulty;
     if(progression_ai >= 0) return min(1.0f, progression_ai * 0.5f);
     if(campaign_base_difficulty >= 0.0f) return campaign_base_difficulty;
     return GetConfigValueFloat("game_difficulty");

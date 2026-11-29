@@ -100,7 +100,8 @@ void LobbyReadModes() {
         Campaign camp = campaigns[i];
         bool arena = camp.GetID() == "com-wolfire-arena";
         bool sandbox = camp.GetID() == kLobbySandboxCampaign;
-        if(!LobbyCoopCampaign(camp) && !arena && !sandbox) {
+        bool saved_mode = LobbyGetSaveSlot() >= 0 && LobbyGetMode() == camp.GetID();
+        if(!LobbyCoopCampaign(camp) && !arena && !sandbox && !saved_mode) {
             continue;
         }
         LobbyModeChoice@ mode = LobbyModeChoice();
@@ -167,12 +168,21 @@ void LobbyReadModes() {
         survival.maps = freeplay.maps;
         lobby_modes.insertLast(survival);
     }
+    if(ModSessionFeature("deathmatch")) {
+        LobbyModeChoice@ mode = LobbyModeChoice();
+        mode.id = "deathmatch";
+        mode.title = "Deathmatch";
+        mode.thumbnail = "Data/Images/deathmatch.jpg";
+        mode.maps = freeplay.maps;
+        lobby_modes.insertLast(mode);
+    }
     lobby_modes.insertLast(freeplay);
     lobby_modes.insertLast(build);
 }
 
 int LobbySelectedMode() {
     string current = LobbyGetMode();
+    if(current == "team_deathmatch") current = "deathmatch";
     // Older saves of a local standalone game with multiple players have this id.
     if(current == "local" && LobbyGetCampaign() == "") current = "freeplay";
     for(uint i = 0; i < lobby_modes.length(); ++i) {

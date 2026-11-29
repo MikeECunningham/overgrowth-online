@@ -102,12 +102,19 @@ def survival_recall(ctx):
     wait(lambda: held(loose, owner), "host picks up a wave weapon")
     drop(host, owner, loose)
     director(f'ReadObjectFromID({item(host, loose)["id"]}).GetScriptParams().SetInt("Survival Weapon",1);')
-    for i, (socket, mirror) in enumerate((("_at_grip", "true"), ("_at_grip", "false"),
-                                          ("_at_sheathe", "false"), ("_at_sheathe", "true"))):
+    # Holding a lone offhand knife automatically moves it to the primary
+    # hand. Fill the primary first and check the actual socket on the owner.
+    primary = int(_probe(host, "primary_weapon_slot", actor))
+    sockets = (("_at_grip", "true"), ("_at_grip", "false"), ("_at_sheathe", "false"), ("_at_sheathe", "true"))
+    for i in (primary, 1 - primary, 2, 3):
         if int(_probe(host, f'weapon_slots[{i}]', actor)) < 0:
             blocker = make("Data/Items/flint_knife.xml")
-            attach(blocker, actor, socket, mirror)
-            wait(lambda: held(blocker, owner), "compatible inventory slot filled")
+            local = item(host, blocker)["id"]
+            socket, mirror = sockets[i]
+            _code(host, f'this_mo.AttachItemToSlot({local},{socket},{mirror});'
+                  f'HandleEditorAttachment({local},{socket},{mirror});', actor)
+            wait(lambda: held(blocker, owner) and int(_probe(host, f'weapon_slots[{i}]', actor)) == local,
+                 "compatible inventory slot filled")
     director("Online_RecallSurvivalWeapons();")
     assert item(host, loose)["held_by"] < 0 and item(guest, loose)["held_by"] < 0
 

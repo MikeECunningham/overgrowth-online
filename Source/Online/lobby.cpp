@@ -1,4 +1,5 @@
 // Session roster and pre-game lobby control. Apache-2.0.
+#include <Online/match_score.h>
 #include <Online/local_profiles.h>
 #include <Online/online.h>
 #include <Online/session_saves.h>
@@ -62,6 +63,11 @@ bool DecodeSlotDefinitions(const Json::Value& saved, std::map<PlayerID, LobbySlo
             row["profile"].asString().empty() || row["profile"].asString().size() > 96 ||
             !profiles.insert(row["profile"].asString()).second)) return false;
         slot.is_bot = kind == "bot";
+        if (row.isMember("bot_difficulty")) {
+            const auto& choice = row["bot_difficulty"];
+            if (!choice.isInt() || choice.asInt() < int(BotDifficulty::Lobby) || choice.asInt() > int(BotDifficulty::Expert)) return false;
+            slot.bot_difficulty = static_cast<BotDifficulty>(choice.asInt());
+        }
         slots[slot.id] = slot;
         if (slot.id >= next) next = slot.id + 1;
     }
@@ -480,7 +486,7 @@ bool Online::HasSpaceForLobbySlot() const {
            GetLobbySlots().size() < LobbyAuthority::kMaxSlots;
 }
 
-PlayerID Online::AddLobbyBot(const std::string& name, PlayerID actor) {
+PlayerID Online::AddLobbyBot(const std::string& name, PlayerID actor, BotDifficulty difficulty) {
     actor = ResolveLobbyActor(actor);
     if (LobbyMigrationBusy() || (!name.empty() && !OnlineUtility::IsValidPlayerName(name))) return LobbyAuthority::InvalidPlayer;
     if (!IsActive() && !EnsureLocalSession()) return LobbyAuthority::InvalidPlayer;
@@ -502,6 +508,7 @@ PlayerID Online::AddLobbyBot(const std::string& name, PlayerID actor) {
     bot.team = lobby_mode_ == "com-wolfire-arena" || lobby_campaign_ == "com-wolfire-arena" ?
         static_cast<int>(online_session->player_states.size() + 1) : CampaignMainLobbyTeam();
     online_session->player_states[bot.player_id] = bot;
+    lobby_slots_[bot.player_id].bot_difficulty = difficulty;
     AssignLobbyBots();
     BroadcastLobby();
     return bot.player_id;
@@ -643,6 +650,7 @@ Json::Value Online::SaveLobbySlots() const {
         Json::Value row;
         row["id"] = slot.id; row["uid"] = slot.uid; row["order"] = slot.order;
         row["kind"] = slot.is_bot ? "bot" : "player";
+        if (slot.bot_difficulty != BotDifficulty::Lobby) row["bot_difficulty"] = int(slot.bot_difficulty);
         row["name"] = slot.name; row["team"] = slot.team;
         result["slots"].append(row);
     }
@@ -758,6 +766,36 @@ bool Online::SetLobbyAutoAdmission(bool automatic, PlayerID actor) {
     return true;
 }
 
+bool Online::SetLobbyBotDifficulty(PlayerID id, int choice, PlayerID actor) {
+    actor = ResolveLobbyActor(actor);
+    const auto slot = lobby_slots_.find(id);
+    if (!LobbyWaiting() || LobbyMigrationBusy() || !IsLobbyHost(actor) ||
+        slot == lobby_slots_.end() || !slot->second.is_bot ||
+        choice < int(BotDifficulty::Lobby) || choice > int(BotDifficulty::Expert)) return false;
+    if (IsClient()) {
+        Json::Value request;
+        request["action"] = "bot_difficulty"; request["actor"] = actor; request["id"] = id; request["choice"] = choice;
+        SubmitLobbyRequest(Encode(request));
+    } else if (int(slot->second.bot_difficulty) != choice) {
+        slot->second.bot_difficulty = static_cast<BotDifficulty>(choice);
+        BroadcastLobby();
+    }
+    return true;
+}
+
+float Online::LobbyBotBaseDifficulty(PlayerID id) const {
+    const auto* slot = GetLobbySlot(id);
+    const auto choice = slot ? slot->bot_difficulty : BotDifficulty::Lobby;
+    if (choice >= BotDifficulty::Casual) return 0.5f * (int(choice) - int(BotDifficulty::Casual));
+    if (choice == BotDifficulty::Mode) {
+        if (const auto* mode = ModLoading::Instance().GetSessionFeature(lobby_mode_)) {
+            const auto setting = mode->rules.find("bot_base_difficulty");
+            if (setting != mode->rules.end()) return static_cast<float>(std::min(1.0, std::max(0.0, setting->second)));
+        }
+    }
+    return config["game_difficulty"].toNumber<float>();
+}
+
 bool Online::SetLobbySlotPlayer(PlayerID id, bool player, PlayerID actor) {
     actor = ResolveLobbyActor(actor);
     if (!LobbyWaiting() || LobbyMigrationBusy() || !IsLobbyHost(actor) || !lobby_slots_.count(id)) return false;
@@ -822,10 +860,16 @@ bool Online::SwapLobbySlots(PlayerID first, PlayerID second, PlayerID actor) {
     return true;
 }
 
+int Online::LobbySaveSlot() const {
+    if (!LobbyWaiting()) return -1;
+    return IsClient() ? remote_lobby_save_slot_ : SessionSaves::LobbySlot(lobby_mode_, lobby_campaign_, lobby_map_, lobby_build_);
+}
+
 std::string Online::LobbyPayload() const {
     Json::Value message;
     message["action"] = "snapshot";
     message["waiting"] = lobby_waiting_;
+    message["save_slot"] = LobbySaveSlot();
     message["mode"] = lobby_mode_; message["campaign"] = lobby_campaign_; message["map"] = lobby_map_;
     message["build"] = lobby_build_; message["allow_all_pause"] = lobby_allow_all_pause_;
     message["force_teams"] = lobby_force_teams_;
@@ -1309,6 +1353,7 @@ void Online::ApplyLobbyAppearances(SceneGraph* graph) {
 bool Online::SetLobbySelection(const std::string& mode, const std::string& campaign, const std::string& map, bool build, PlayerID actor) {
     actor = ResolveLobbyActor(actor);
     if (LobbyMigrationBusy() || !IsLobbyHost(actor) || !lobby_waiting_ || mode.size() > 256 || campaign.size() > 256 || map.size() > 4096) return false;
+    if ((mode == "deathmatch" || mode == "team_deathmatch") && (build || !campaign.empty() || !ModLoading::Instance().HasSessionFeature("deathmatch"))) return false;
     if (mode == "survival" && (build || !campaign.empty() || !ModLoading::Instance().HasSessionFeature("survival"))) return false;
     if (IsClient()) {
         Json::Value request; request["action"] = "selection"; request["actor"] = actor;
@@ -1390,7 +1435,7 @@ void Online::ApplyManualTeam(PlayerID id) {
 }
 
 bool Online::UsesLobbyTeams() const {
-    return lobby_force_teams_ || lobby_build_ || lobby_mode_ == "freeplay" || IsSurvivalMode() ||
+    return IsDeathmatch() || lobby_force_teams_ || lobby_build_ || lobby_mode_ == "freeplay" || IsSurvivalMode() ||
         lobby_mode_.find("sandbox") != std::string::npos || lobby_campaign_.find("sandbox") != std::string::npos ||
         (lobby_mode_.empty() && lobby_campaign_.empty() && campaign_id.empty());
 }
@@ -1407,7 +1452,9 @@ void Online::ApplyAssignedTeam(ObjectID avatar) {
     const PlayerState* roster = nullptr;
     if (online_session) for (const auto& player : online_session->player_states)
         if (player.second.object_id == avatar) { roster = &player.second; break; }
-    if (roster && IsSurvivalMode()) {
+    if (roster && IsDeathmatch()) {
+        team = IsFreeForAll() ? "fighter_" + std::to_string(roster->player_id) : "lobby_team_" + std::to_string(assigned ? std::abs(assigned) : roster->team);
+    } else if (roster && IsSurvivalMode()) {
         team = "lobby_team_" + std::to_string(roster->team);
     } else if (roster && CoopCampaign()) {
         SceneGraph* team_scene = Engine::Instance()->GetSceneGraph();
@@ -1544,6 +1591,7 @@ bool Online::StartLobbyGame(const std::string& level, const std::string& campaig
     mode_teams_.clear();
     const bool building = level.empty() ? lobby_build_ : build;
     if (!SessionSaves::ResumeLobby(lobby_mode_, camp, selected, building)) {
+        FriendlyProgression::NewSession(true);
         ResetModeChallenge();
         if (IsSurvivalMode()) SessionMods::SetData("og-online-survival", "{}");
     }
@@ -1573,6 +1621,7 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
     if (HandleLobbyMigrationControl(from, payload)) return;
     const std::string action = message.get("action", "").asString();
     if (LobbyMigrationBusy() && action != "snapshot" && action != "device") return;
+    if (action == "match_defeat" || action == "match_scores" || action == "match_recover") { MatchScore::Receive(from,message); return; }
     if (IsClient()) {
         if (from == 0 && action == "profile_declined" && message["id"].isUInt()) {
             LocalProfiles::Rejected(message["id"].asUInt());
@@ -1592,7 +1641,10 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
         if (!ReceiveLobbyModeSettings(message["mode_settings"], true) ||
             !SessionMods::Validate(message["session_mods"], SessionMods::Scope::Network, mod_error)) return;
         const bool returning = !lobby_waiting_ && message.get("waiting", false).asBool();
-        if (returning) PrepareReturnToLobby();
+        if (returning) {
+            SessionMods::Clear();
+            PrepareReturnToLobby();
+        }
         std::set<PlayerID> incoming_local;
         for (const auto& row : message["players"]) if (!row.get("bot", false).asBool() && row.get("peer", 0).asUInt() == LocalPeerID())
             incoming_local.insert(row.get("id", 0).asUInt());
@@ -1610,6 +1662,8 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
         for (unsigned index : removed_local) RemoveLocalLobbyProfile(index);
         LocalProfiles::Receive(message["profiles"]);
         lobby_waiting_ = message.get("waiting", false).asBool();
+        const auto& save_slot = message["save_slot"];
+        remote_lobby_save_slot_ = save_slot.isInt() && save_slot.asInt() >= 0 && save_slot.asInt() < SessionSaves::kSlots ? save_slot.asInt() : -1;
         lobby_mode_ = message.get("mode", "").asString(); lobby_campaign_ = message.get("campaign", "").asString();
         lobby_map_ = message.get("map", "").asString(); lobby_build_ = message.get("build", false).asBool();
         lobby_allow_all_pause_ = message.get("allow_all_pause", false).asBool();
@@ -1731,6 +1785,10 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
     }
     if (action == "slot_kind") {
         if (valid_actor && message["id"].isUInt() && message["player"].isBool()) SetLobbySlotPlayer(message["id"].asUInt(), message["player"].asBool(), actor);
+        return;
+    }
+    if (action == "bot_difficulty") {
+        if (valid_actor && message["id"].isUInt() && message["choice"].isInt()) SetLobbyBotDifficulty(message["id"].asUInt(), message["choice"].asInt(), actor);
         return;
     }
     if (action == "slot_swap") {

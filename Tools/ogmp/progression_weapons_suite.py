@@ -119,7 +119,8 @@ def progression_starting_weapons(ctx):
     wait(lambda: all(peer.bridge.status()["online"]["lobby_waiting"] and
                      not peer.bridge.status()["level_loaded"] for peer in peers), "return to lobby")
     _code(host, f'LobbySetSelection("{ARENA}","{ARENA}","{ARENA_MAP}",false);'
-          'LobbySetModeSetting("progression",1);LobbyStart();', "menu")
+          'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_shared",0);'
+          'LobbySetModeSetting("progression_gain_round",1);LobbyStart();', "menu")
     for peer in peers:
         _ready(peer, ARENA_MAP)
     wait(lambda: all(avatar(peer, player) >= 0 for peer in peers for player in (p1, p2)),
@@ -133,6 +134,16 @@ def progression_starting_weapons(ctx):
         return bool(messages) and messages[-1].split()[-1] == '2'
     wait(armed, "first ordinary Arena round is armed")
     hero, ally = avatar(host, p1), avatar(host, p2)
+    _code(host, f'array<int> winners={{{hero},{ally}}};'
+          'for(int k=0;k<100;++k){ProgressionArenaWin(winners,false);ProgressionResetAttempt();}'
+          'ProgressionBeginShop(false);')
+    for peer, player in ((host,p1),(guest,p2)):
+        wait(lambda: peer.bridge.call("progression",actor=player)["view"].get("shop_open"), "fresh Arena shop")
+        assert peer.bridge.call("progression",actor=player,action="buy",key="dagger")["submitted"]
+    assert host.bridge.call("progression",actor=p1,action="buy",key="spear")["submitted"]
+    for peer, player in ((host,p1),(guest,p2)):
+        assert peer.bridge.call("progression",actor=player,action="ready")["submitted"]
+    wait(lambda: not host.bridge.call("progression",actor=p1)["view"].get("shop_open"), "close Arena shop")
     arena_gear = []
     for _ in range(3):
         # Exercise Arena's normal supplied-weapon and progression handoff.

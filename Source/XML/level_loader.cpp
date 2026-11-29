@@ -462,6 +462,8 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
             }
         }
     }
+    // Only items instantiated from this map have IDs a later load can reuse.
+    for (auto* item : s.item_objects_) item->created_on_the_fly = false;
     s.map_editor->SetUpSky(li.sky_info_);
 
     if (ActiveCameras::Get()->m_camera_object == NULL) {

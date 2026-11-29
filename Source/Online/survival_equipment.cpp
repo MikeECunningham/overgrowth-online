@@ -1,5 +1,6 @@
 // Physical weapon recovery between Survival batteries. Apache-2.0.
 #include <Online/survival_equipment.h>
+#include <Online/weapon_inventory.h>
 #include <Online/online.h>
 #include <Main/engine.h>
 #include <Main/scenegraph.h>
@@ -19,37 +20,7 @@ MovementObject* DefeatedWaveCarrier(SceneGraph* graph, int id) {
 
 bool RecallSlot(SceneGraph* graph, MovementObject& actor, ItemObject& item, AttachmentSlot& result) {
     if (!actor.ASHasVar("weapon_slots") || !actor.HasFunction("void HandleEditorAttachment(int, int, bool)")) return false;
-    int hands_free = 2;
-    bool occupied[4];
-    for (int index = 0; index < 4; ++index) {
-        const int id = actor.ASGetArrayIntVar("weapon_slots", index);
-        Object* held = id >= 0 ? graph->GetObjectFromID(id) : nullptr;
-        occupied[index] = held && held->GetType() == _item_object;
-        if (occupied[index] && index < 2)
-            hands_free -= static_cast<ItemObject*>(held)->item_ref()->GetNumHands();
-    }
-    // Include attachments still waiting for the owner's next script snapshot.
-    for (const auto& attached : actor.rigged_object()->attached_items.items) {
-        const auto& reader = attached.item;
-        if (!reader.GetAttached()) continue;
-        if (reader.attachment_type == _at_grip) {
-            int index = reader.attachment_mirror ? 0 : 1;
-            if (!occupied[index]) hands_free -= reader.GetAttached()->item_ref()->GetNumHands();
-            occupied[index] = true;
-        } else if (reader.attachment_type == _at_sheathe) {
-            occupied[reader.attachment_mirror ? 3 : 2] = true;
-        }
-    }
-    AttachmentSlotList slots;
-    actor.rigged_object()->AvailableItemSlots(item.item_ref(), &slots);
-    for (auto type : {_at_sheathe, _at_grip}) {
-        if (type == _at_grip && item.item_ref()->GetNumHands() > hands_free) continue;
-        for (const auto& slot : slots) {
-            int index = type == _at_grip ? (slot.mirrored ? 0 : 1) : (slot.mirrored ? 3 : 2);
-            if (slot.type == type && !occupied[index]) { result = slot; return true; }
-        }
-    }
-    return false;
+    return WeaponInventory(graph, &actor).FindSlot(actor, item.item_ref(), false, result);
 }
 
 void Stow(MovementObject& actor, ItemObject& item, const AttachmentSlot& slot) {

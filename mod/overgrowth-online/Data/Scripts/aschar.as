@@ -482,6 +482,7 @@ bool _debug_draw_bones = false;
 bool _debug_show_ai_state = false;
 
 float game_difficulty = 0.0;  // 0.0 is easiest, 1.0 is original
+float lobby_bot_difficulty = -1.0f;
 
 void UpdateMovementDebugSettings() {
     _draw_collision_spheres = GetConfigValueBool("debug_draw_collision_spheres");
@@ -2827,7 +2828,7 @@ void Update(int num_frames) {
 
     updated++;
     UpdateMovementDebugSettings();
-    game_difficulty = GetConfigValueFloat("game_difficulty");
+    game_difficulty = lobby_bot_difficulty >= 0.0f ? lobby_bot_difficulty : GetConfigValueFloat("game_difficulty");
 
     EnterTelemetryZone("A");
 

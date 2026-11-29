@@ -24,6 +24,12 @@ int Online::NewLobbySeed(int previous) {
     return seed == previous ? seed ^ 1 : seed;
 }
 
+void Online::RollSurvivalRetrySeed() {
+    if (!IsHosting() || !IsSurvivalMode() || !ModeSetting("og-online-survival.randomize_retries")) return;
+    mode_settings_[ModeSettingsKey()]["survival_seed"] = NewLobbySeed(ModeSetting("survival_seed"));
+    BroadcastLobby();
+}
+
 void Online::InitializeLobbySeeds() {
     for (const auto* mod : ModLoading::Instance().GetMods()) {
         if (!mod->IsActive()) continue;
@@ -44,7 +50,7 @@ std::string Online::ModeSettingsKey() const { return lobby_build_ ? "build" : lo
 bool Online::ModeSettingAvailable(const std::string& modes) const {
     if (lobby_build_ || lobby_mode_.empty()) return false;
     if (modes.empty()) return true;
-    const char* type = IsSurvivalMode() ? "survival" : lobby_mode_ == "com-wolfire-arena" ? "arena" :
+    const char* type = IsDeathmatch() ? "deathmatch" : IsSurvivalMode() ? "survival" : lobby_mode_ == "com-wolfire-arena" ? "arena" :
                        IsCampaignPlayMode() ? "campaign" : "sandbox";
     // Compare whole comma-separated tokens, also for custom campaign IDs.
     return ("," + modes + ",").find("," + std::string(type) + ",") != std::string::npos;

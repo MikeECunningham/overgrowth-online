@@ -51,8 +51,8 @@ inline double FreeRewardBudget(int luck, double first_recruit_price) {
     const double progress = kLuckGain.Total(std::min(luck, kMaxRank)) / kLuckGain.Total(20);
     return starting_budget + std::max(0.0, first_recruit_price - starting_budget) * progress;
 }
-inline double FreeRewardWeight(int price, double budget) {
-    return 1.0 / (1.0 + std::pow(price / budget, 6));
+inline double FreeRewardWeight(double price, double budget) {
+    return 1.0 / (1.0 + std::pow(price / budget, 1.2));
 }
 inline double Reward(double bounty, double difficulty, double equipment,
                      double durability, double damage, double pressure) {

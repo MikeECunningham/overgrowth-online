@@ -505,7 +505,7 @@ float AIOWeaponValue(ItemObject@ io) {
 }
 
 // CheckForNearbyWeapons(): the best weapon worth the walk, not just the nearest
-int AIOPickWeapon(float range) {
+int AIOPickWeapon(float range, bool check_ground = false) {
     // Being swung at right now: fight, don't turn your back to fetch
     if(chase_target_id != -1 && MovementObjectExists(chase_target_id)) {
         MovementObject@ t = ReadCharacterID(chase_target_id);
@@ -520,8 +520,9 @@ int AIOPickWeapon(float range) {
     int best = -1;
     float best_score = 0.0f;
 
-    for(uint i = 0; i < situation.known_items.size(); ++i) {
-        int id = situation.known_items[i].id;
+    uint count = check_ground ? uint(GetNumItems()) : situation.known_items.size();
+    for(uint i = 0; i < count; ++i) {
+        int id = check_ground ? ReadItem(i).GetID() : situation.known_items[i].id;
 
         if(!ItemExists(id)) {  // (ids are reused)
             continue;
@@ -529,6 +530,7 @@ int AIOPickWeapon(float range) {
 
         ItemObject@ io = ReadItemID(id);
 
+        if(check_ground && (!ReadObjectFromID(id).GetEnabled() || !IsItemPickupable(io))) continue;
         if(io.IsHeld() || io.GetType() != _weapon || io.GetLabel() == "scabbard") {
             continue;
         }
