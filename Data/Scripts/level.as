@@ -192,6 +192,10 @@ void ReceiveMessage(string msg) {
         return;
     }
     string token = token_iter.GetToken(msg);
+    if(token == "session_inventory_restored" && token_iter.FindNextToken(msg)) {
+        coop_saved_inventory.insertLast(atoi(token_iter.GetToken(msg)));
+        return;
+    }
     CoopStoryMessage(token);  // (online co-op: the guests' copies of the host's weapons)
 
     // Online co-op: reviving a teammate (coop_revive.as)

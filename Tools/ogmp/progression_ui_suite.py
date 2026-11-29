@@ -193,7 +193,7 @@ def progression_ui(ctx):
         wait(lambda: all(r.get("shop") and r.get("focus") for r in rows()), "both independent shops open")
         wait(lambda: rows()[0]["display_held"] > 0 and rows()[0]["display_pooled"] < .01, "commit animation transfers XP")
         baseline = rows()
-        assert all(not row["columns"] and "restore_health" in row["visible_cards"] for row in baseline)
+        assert all(not row["columns"] and "heal_all" in row["visible_cards"] for row in baseline), baseline
         before = baseline[1]["display_held"]
         assert baseline[0]["focus"] == baseline[1]["focus"] == "bone_health", baseline
         # Test the actual SDL right-stick map, independent of the camera binding.
@@ -236,10 +236,16 @@ def progression_ui(ctx):
         time.sleep(.35)
         assert bridge.call("progression", actor=p2)["view"]["ready"]
         assert not bridge.call("progression", actor=baseline[0]["actor"])["view"]["ready"]
-        bridge.call("virtual_pad", action="axis", slot=0, axis=5, value=-32768)
         press(0,"menu_cancel")
         press(0,"menu_return")
         wait(lambda: all(not r["shop"] for r in rows()), "ready seats leave shop")
+        attack = f'GetInputDown(ReadCharacterID({body}).controller_id,"attack")'
+        assert _probe(host, attack) == "false", "P2's held Ready trigger attacked after P1 closed the shop"
+        bridge.call("virtual_pad", action="axis", slot=0, axis=5, value=-32768)
+        time.sleep(.15)
+        bridge.call("virtual_pad", action="axis", slot=0, axis=5, value=32767)
+        wait(lambda: _probe(host, attack) == "true", "P2 can attack with a fresh trigger press")
+        bridge.call("virtual_pad", action="axis", slot=0, axis=5, value=-32768)
         script("LobbyEndGame();")
         wait(lambda: bridge.status()["online"]["lobby_waiting"] and not bridge.status()["level_loaded"], "back in lobby")
         bridge.call("menu", script="multiplayer_lobby.as")
