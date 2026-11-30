@@ -38,7 +38,7 @@ BaseState<PendingConnection>* StateSuspended::OnUpdate() {
 // ---------------- StateVersionCheck ----------------
 
 void StateVersionCheck::OnEnter() {
-    Online::Instance()->SendTo<OnlineMessages::PCSBuildVersionRequestMessage>(actor->net_connection_id);
+    if (!actor->version_requested) Online::Instance()->SendTo<OnlineMessages::PCSBuildVersionRequestMessage>(actor->net_connection_id);
 }
 
 BaseState<PendingConnection>* StateVersionCheck::OnUpdate() {
@@ -105,7 +105,8 @@ BaseState<PendingConnection>* StateHandshake::OnUpdate() {
                 return new StateSuspended();
             }
             if (!Online::Instance()->EstablishPeerPlayers(peer->peer_id, actor->local_names.empty() ? std::vector<std::string>{actor->player_name} : actor->local_names, actor->local_screens)) {
-                Online::Instance()->CloseConnection(actor->net_connection_id, ConnectionClosedReason::LOBBY_FULL);
+                Online::Instance()->CloseConnection(actor->net_connection_id, !Online::Instance()->LobbyWaiting() && !Online::Instance()->LobbyAllowLatecomers() ?
+                    ConnectionClosedReason::LATE_JOIN_DISABLED : ConnectionClosedReason::LOBBY_FULL);
                 return new StateSuspended();
             }
         }

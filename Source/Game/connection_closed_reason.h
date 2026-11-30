@@ -45,6 +45,7 @@ enum class ConnectionClosedReason {
     CLIENT_OUTDATED,       // The client is on a lower version than the host
     SERVER_OUTDATED,       // The host runs a lower version than the client
     MOD_MISMATCH,          // Host and Client have different mods enabled
+    LATE_JOIN_DISABLED,
 };
 
 class ConnectionClosedReasonUtil {
@@ -57,6 +58,8 @@ class ConnectionClosedReasonUtil {
                 return "Host has received a malformed request and has closed the connection with you!";
             case ConnectionClosedReason::LOBBY_FULL:
                 return "This lobby is full!";
+            case ConnectionClosedReason::LATE_JOIN_DISABLED:
+                return "This game is in progress and the host has closed late joining.";
             case ConnectionClosedReason::LOBBY_PRIVATE:
                 return "This lobby is private, ask for an invite!";
             case ConnectionClosedReason::CLIENT_BANNED:

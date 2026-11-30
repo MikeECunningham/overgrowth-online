@@ -7,10 +7,11 @@ import collections
 import math
 import time
 import traceback
+from .campaign_scaling_suite import RENDER_KEYS
 
 def mode_teams(ctx):
-    h = ctx.instance('mode_team_host', width=1280, height=720, keys={'mp_port': '26844', 'playername': 'Host', 'gl_debug': '1'})
-    c = ctx.instance('mode_team_guest', width=1280, height=720, keys={'mp_port': '26844', 'playername': 'Guest', 'gl_debug': '1'})
+    h = ctx.instance('mode_team_host', width=640, height=360, keys={**RENDER_KEYS, 'mp_port': '26844', 'playername': 'Host', 'gl_debug': '1'})
+    c = ctx.instance('mode_team_guest', width=640, height=360, keys={**RENDER_KEYS, 'mp_port': '26844', 'playername': 'Guest', 'gl_debug': '1'})
     r = {}
 
     def code(i, s, target='level'):
@@ -165,6 +166,15 @@ def mode_teams(ctx):
         r['ffa'] = {'host': h.bridge.state(), 'guest': c.bridge.state(), 'arena': arena()}
         assert {p['id']: p['team'] for p in rows(h)} == manual, 'mode changed manual lobby plan'
         menu_input_mask()
+        switcher = next(p for p in rows(h) if p['bot'])
+        avatar = switcher['avatar_id']
+        old = int(probe(h, f'"" + LobbyGetAssignedTeam({avatar})'))
+        new = 1 if old != 1 else 2
+        assert probe(h, f'"" + LobbySetRespawnTeam({switcher["id"]},{new})') == 'true'
+        assert int(probe(h, f'"" + LobbyGetAssignedTeam({avatar})')) == old
+        acode(h, 'StartRound();')
+        wait(h, lambda: probe(h, f'"" + fighter_teams[roster.find({avatar})] + " " + LobbyGetAssignedTeam({avatar})')
+             == f'{new} {new}', 'Arena deploys fighter for their new team')
         end()
         code(h, ''.join(f"LobbyRemovePlayer({p['id']});" for p in rows(h) if p['bot']), 'menu')
         for i in [h, c]:
@@ -202,10 +212,12 @@ def mode_teams(ctx):
         ids = {p['avatar_id'] for p in rows(h)}
         humans = {p['id']: p for p in h.bridge.state() if p['id'] in ids}
         r['coop_forced'] = {'players': rows(h), 'humans': list(humans.values())}
-        tags = {p['id']: humans[p['avatar_id']]['teams'] for p in rows(h)}
-        assert tags[rows(h)[0]['id']] == 'lobby_team_2'
-        assert tags[rows(h)[1]['id']] == tags[rows(h)[3]['id']] and tags[rows(h)[1]['id']] != 'lobby_team_2'
-        assert tags[rows(h)[2]['id']] == 'lobby_team_3'
+        # The story map keeps its authored factions alongside each lobby team's identity.
+        tagged = [set(humans[p['avatar_id']]['teams'].split(',')) for p in rows(h)]
+        for player, tags in zip(rows(h), tagged):
+            assert '__og_campaign_lobby_' + str(player['team']) in tags, (player, tags)
+        assert tagged[1] == tagged[3]
+        assert tagged[0].isdisjoint(tagged[1]) and tagged[2].isdisjoint(tagged[0] | tagged[1])
         expected = {p['common_id']: p['teams'] for p in humans.values()}
         assert {p['common_id']: p['teams'] for p in c.bridge.state() if p['common_id'] in ids} == expected
         r['passed'] = True

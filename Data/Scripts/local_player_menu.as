@@ -16,7 +16,7 @@ bool world_paused = false;
 string local_player_notice;
 uint player_menu_revision = 0;
 int team_scroll_offset = 0;
-const int kVisibleTeamRows = 4;
+const int kVisibleTeamRows = 3;
 
 bool HasFocus() { return capture_input; }
 
@@ -108,9 +108,9 @@ void BuildPlayerPauseMenu() {
               30.0f, mouseover_scale_button, IMMessage("Continue"));
     AddButton("Settings", buttons, "null", button_background_diamond, false, 650.0f,
               30.0f, mouseover_scale_button, IMMessage("Settings"));
-    if(Online_IsActive()) {
-        AddButton("Teams", buttons, "null", button_background_diamond, false, 650.0f,
-                  30.0f, mouseover_scale_button, IMMessage("Teams"));
+    if(Online_IsActive() || host) {
+        AddButton("Players", buttons, "null", button_background_diamond, false, 650.0f,
+                  30.0f, mouseover_scale_button, IMMessage("Players"));
     }
     if(shared_session && LobbyCanPause()) {
         AddButton(world_paused ? "Resume world" : "Pause world", buttons, "null", button_background_diamond,
@@ -141,10 +141,6 @@ void BuildPlayerPauseMenu() {
     if(host && Online_IsHosting() && !LobbyIsLocalOnly() && Online_HasFriendInviteOverlay()) {
         AddButton("Invite friends", buttons, "null", button_background_diamond, false, 650.0f,
                   30.0f, mouseover_scale_button, IMMessage("Invite friends"));
-    }
-    if(host) {
-        AddButton("Add slot", buttons, "null", button_background_diamond, false, 650.0f,
-                  30.0f, mouseover_scale_button, IMMessage("add_lobby_bot"));
     }
     if(primary && EditorEnabled()) {
         AddButton("Media mode", buttons, "null", button_background_diamond, false, 650.0f,
@@ -184,15 +180,30 @@ class PlayerTeamConfiguration : DropdownConfigurationBaseClass {
         array<LobbyPlayer> players = LobbyPlayers();
         for(uint i = 0; i < players.length(); ++i) {
             if(players[i].id == player_id) {
-                current_option_index = max(0, min(int(display_values.length()) - 1, players[i].team - 1));
-                label.setText("Team " + players[i].team);
+                int next = players[i].next_team;
+                current_option_index = max(0, min(int(display_values.length()) - 1, (next > 0 ? next : players[i].team) - 1));
+                label.setText(next > 0 ? "Team " + next + " on respawn" : "Team " + players[i].team);
                 return;
             }
         }
         label.setText("Disconnected");
     }
     void SetConfigValue(string value) {
-        LobbySetPlayerTeam(player_id, parseInt(value));
+        LobbySetRespawnTeam(player_id, parseInt(value));
+    }
+}
+
+class GuestProfileConfiguration : DropdownConfigurationBaseClass {
+    uint seat;
+    GuestProfileConfiguration(uint id, const array<string> &in available) {
+        seat = id;
+        @display_values = array<string>();
+        display_values.insertLast("Choose profile…");
+        for(uint i = 0; i < available.length(); ++i) display_values.insertLast(available[i]);
+    }
+    void SetCurrentValue(IMText@ label) { current_option_index = 0; label.setText("Guest"); }
+    void SetConfigValue(string value) {
+        if(display_values.find(value) > 0) LobbyProfileEdit(seat, "select", "", value);
     }
 }
 
@@ -266,11 +277,22 @@ void BuildPlayerTeamsMenu() {
     IMDivider content("teams_content", DOVertical);
     content.setAlignment(CACenter, CACenter);
     panel.setElement(content);
-    PlayerTeamsLabel("Teams and screens", content, true);
-    PlayerTeamsNote(LobbyGetHostControlsTeams() ? "The host assigns teams." : "Players choose their own team in lobby-team modes.", content);
-    if(!LobbyGetForceTeams()) PlayerTeamsNote("The selected mode may manage its own teams.", content);
-    PlayerTeamsNote("The local leader assigns this couch's screens.", content);
-    content.appendSpacer(30.0f);
+    PlayerTeamsLabel("Players", content, true);
+    PlayerTeamsNote("Changing a fighter's team ends their current life.", content);
+    if(LobbyIsHost()) {
+        AddCheckBox("Allow latecomers", content, "", 0.0f);
+        if(!LobbyGetAllowLatecomers()) gui_elements[gui_elements.length()-1].ToggleElement();
+        AddButton("Open slot", content, "null", button_background_diamond, false, 420.0f,
+                  8.0f, mouseover_scale_button, IMMessage("open_player_slot"));
+    } else {
+        PlayerTeamsNote(LobbyGetAllowLatecomers() ? "Late joining is open." : "Late joining is closed.", content);
+    }
+    array<string> occupied_profiles;
+    for(uint i = 0; i < players.length(); ++i) {
+        if(players[i].bot || players[i].placeholder) continue;
+        JSON profile; profile.parseString(LobbyProfileView(players[i].id));
+        occupied_profiles.insertLast(profile.getRoot()["name"].asString());
+    }
     IMDivider list_and_scroll("teams_scroll_region", DOHorizontal);
     IMDivider rows("teams_rows", DOVertical);
     rows.setSizeX(900.0f);
@@ -284,22 +306,39 @@ void BuildPlayerTeamsMenu() {
         IMDivider row_content("team_row_" + row, DOVertical);
         row_content.setAlignment(CALeft, CATop);
         uint controls_before = controller_items.length();
-        string name = player.name;
+        string name = player.placeholder ? "Waiting for a player" : player.name;
         if(player.bot) name += " (bot)";
         if(player.host) name += " (host)";
         if(player.leader) name += " (local leader)";
         PlayerTeamsLabel(name, row_content);
-        if(LobbyCanSetPlayerTeam(player.id)) {
-            AddDropDown("Player " + (row + 1), row_content, DropdownConfiguration(PlayerTeamConfiguration(player.id, int(players.length()))));
+        bool ffa = !player.placeholder && LobbyGetMode() == "deathmatch" && LobbyGetModeSetting("og-online-deathmatch.ffa") != 0;
+        if(ffa) {
+            PlayerTeamsNote("Free-for-all", row_content);
+        } else if(LobbyCanSetPlayerTeam(player.id)) {
+            AddDropDown("Player " + (row + 1), row_content, DropdownConfiguration(PlayerTeamConfiguration(player.id, max(int(players.length()), max(player.team, player.next_team)))));
         } else {
             PlayerTeamsNote("Team " + player.team, row_content);
         }
         string affiliation = LobbyCampaignTeamAffiliation(player.lobby_team);
         if(affiliation != "") PlayerTeamsNote(affiliation, row_content);
-        if(player.bot) {
+        if(!player.bot && !player.placeholder) {
+            JSON doc; doc.parseString(LobbyProfileView(player.id));
+            JSONValue profile = doc.getRoot();
+            if(profile["can_assign"].asBool()) {
+                array<string> available;
+                JSONValue names = profile["names"];
+                for(uint n = 0; n < names.size(); ++n)
+                    if(occupied_profiles.find(names[n].asString()) < 0) available.insertLast(names[n].asString());
+                if(available.length() > 0) AddDropDown("Profile P" + (row + 1), row_content,
+                    DropdownConfiguration(GuestProfileConfiguration(player.id, available)));
+            }
+        }
+        if(player.placeholder || player.bot) {
             if(LobbyIsHost()) {
                 IMDivider actions("bot_actions_" + player.id, DOHorizontal);
-                if(LobbyCanRenamePlayer(player.id))
+                AddButton(player.bot ? "Vacate" : "Assign bot", actions, "null", button_background_diamond, false, 280.0f,
+                          8.0f, mouseover_scale_button, IMMessage(player.bot ? "vacate_slot" : "slot_bot", int(player.id)));
+                if(player.bot && LobbyCanRenamePlayer(player.id))
                     AddButton("Rename", actions, "null", button_background_diamond, false, 300.0f,
                               10.0f, mouseover_scale_button, IMMessage("rename_bot", int(player.id)));
                 if(LobbyCanRemovePlayer(player.id))
@@ -329,6 +368,13 @@ void BuildPlayerTeamsMenu() {
 void ProcessPlayerTeamsMessage(IMMessage@ message) {
     if(message.name == "Back" || message.name == "back") MenuBack();
     else if(message.name == "controller_row") {} // Read-only rows remain reachable for scrolling.
+    else if(message.name == "open_player_slot") { LobbyAddSlot(); BuildPlayerTeamsMenu(); }
+    else if(message.name == "slot_bot" || message.name == "vacate_slot") {
+        LobbySetSlotPlayer(uint(message.getInt(0)), message.name == "vacate_slot"); BuildPlayerTeamsMenu();
+    }
+    else if(message.name == "option_changed" && message.getString(0) == "Allow latecomers") {
+        LobbySetAllowLatecomers(!LobbyGetAllowLatecomers()); BuildPlayerTeamsMenu();
+    }
     else if(message.name == "rename_bot") OpenBotNameMenu(uint(message.getInt(0)));
     else if(message.name == "remove_bot") {
         if(LobbyIsHost()) LobbyRemovePlayer(uint(message.getInt(0)));
@@ -507,7 +553,7 @@ void Update() {
             this_ui.SendCallback("close");
         } else if(message.name == "Settings") {
             OpenPersonalSettings();
-        } else if(message.name == "Teams") {
+        } else if(message.name == "Players" || message.name == "Teams") {
             BuildPlayerTeamsMenu();
         } else if(message.name == "open_party_online") {
             local_player_notice = LobbyOpenToNetwork() ? "Online hosting enabled" : "Could not enable online hosting";
@@ -527,11 +573,6 @@ void Update() {
         } else if(message.name == "Media Mode") {
             if(LobbyCanManageLocal()) {
                 this_ui.SendCallback("media_mode");
-            }
-        } else if(message.name == "add_lobby_bot") {
-            if(LobbyIsHost()) {
-                local_player_notice = LobbyAddBot() ? "" : "Could not add slot";
-                BuildPlayerPauseMenu();
             }
         }
     }

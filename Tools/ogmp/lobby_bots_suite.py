@@ -8,7 +8,7 @@ import os
 import time
 import traceback
 
-from .scenarios import LEVEL, script_errors, wait_loaded
+from .scenarios import LEVEL, script_errors
 
 
 def lobby_bots(ctx):
@@ -51,6 +51,14 @@ def lobby_bots(ctx):
     def actor(inst, player):
         return next((entry for entry in inst.bridge.state() if entry["id"] == player["avatar_id"]), None)
 
+    def add_bot_through_players(inst):
+        action(inst, "Players")
+        action(inst, "open_player_slot")
+        slots = inst.bridge.call("session_slots")["saved"]["slots"]
+        slot = max(slots, key=lambda s: s["order"])
+        assert slot["kind"] == "player" and slot["id"] not in [p["id"] for p in rows(inst)]
+        run(inst, f'imGUI.receiveMessage(IMMessage("slot_bot",{slot["id"]}));', 0)
+
     def screenshot(inst, name):
         path = os.path.abspath(os.path.join(ctx.out_dir, name + ".png"))
         inst.bridge.call("screenshot", path=path)
@@ -70,18 +78,17 @@ def lobby_bots(ctx):
         solo = ctx.instance("lobby_bots_solo", level=LEVEL, width=1280, height=720,
                             keys={"master_volume": "0", "gl_debug": "1"})
         all_instances.append(solo)
-        wait_loaded(solo)
+        wait(solo, lambda: solo.bridge.call("status", timeout=240)["level_loaded"], "single-player world", 240)
         initial = state(solo)
         start_menu(solo)
         assert state(solo)["paused"], "ordinary single player must pause on Start"
-        action(solo, "add_lobby_bot")
+        add_bot_through_players(solo)
         wait(solo, lambda: len(bots(solo)) == 1, "Start menu adds managed bot")
         assert state(solo)["paused"], "one human with AI must retain single-player auto-pause"
         assert state(solo)["local_players"] == state(solo)["local_inputs"] == state(solo)["render_views"] == 1
         bot = bots(solo)[0]
         assert bot["screen"] == 0 and not bot["host"] and not bot["leader"]
         assert actor(solo, bot) is not None and not actor(solo, bot)["controlled"]
-        action(solo, "Teams")
         assert probe(solo, "personal_teams") == "true"
         run(solo, f"OpenBotNameMenu({bot['id']});", 0)
         assert probe(solo, "personal_bot_name") == "true"
@@ -158,7 +165,7 @@ def lobby_bots(ctx):
         assert before_views == (2, 2, 2), before_views
         assert all(not actor(host, bot)["controlled"] for bot in bots(host))
         start_menu(host)
-        action(host, "add_lobby_bot")
+        add_bot_through_players(host)
         wait(host, lambda: len(bots(host)) == 3, "live host adds bot")
         wait(guest, lambda: len(bots(guest)) == 3, "live bot reaches guest")
         assert before_views == (state(host)["local_inputs"], state(host)["local_players"], state(host)["render_views"])

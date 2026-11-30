@@ -23,6 +23,7 @@
 //-----------------------------------------------------------------------------
 #include <Online/match_score.h>
 #include <Online/local_profiles.h>
+#include <Online/host_directory.h>
 #include <thread>
 #include <chrono>
 #include "online.h"
@@ -319,6 +320,7 @@ Online::Online() : mode(MultiplayerMode::NoMultiplayer),
 }
 
 void Online::Dispose() {
+    CloseHostBrowser();
     StopMultiplayer();
 }
 
@@ -651,7 +653,10 @@ void Online::SendPlayerInputState() {
 }
 
 void Online::LateUpdate(SceneGraph* scenegraph) {
+    if (!online_session) HostDirectory::Update(net);
+    if (IsClient()) UpdateDirectConnection();
     UpdateLobbyHostMigration();
+    UpdateRespawnTeams(scenegraph);
     MatchScore::Update(scenegraph);
     FriendlyProgression::Update();
     UpdateScriptApi();  // (Overgrowth Online: the script API's sends, deliveries and player events)
@@ -943,6 +948,7 @@ bool Online::IsAwaitingShutdown() const {
 }
 
 void Online::StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_world) {
+    CloseHostBrowser();
     local_only_session_ = false;
     campaign_main_player_id_ = LobbyAuthority::InvalidPlayer;
     campaign_main_avatar_id_ = static_cast<ObjectID>(-1);
@@ -977,6 +983,7 @@ void Online::StartMultiplayer(MultiplayerMode multiplayerMode, bool adopting_wor
     LocalProfiles::ResetLobby();
     lobby_slots_.clear();
     lobby_auto_admission_ = true;
+    lobby_allow_latecomers_ = true;
     online_session = new OnlineSession();
 
     host_started_level = false;
@@ -1098,6 +1105,11 @@ void Online::QueueStopMultiplayer(bool transport_lost) {
 }
 
 void Online::StopMultiplayer() {
+    direct_lookup_.reset();
+    direct_address_.clear();
+    direct_candidates_.clear();
+    direct_alternative_ = false;
+    retry_direct_ = false;
     SessionMods::Clear();
     SessionSaves::LeaveLobby();
     remote_lobby_save_slot_ = -1;
@@ -1137,6 +1149,10 @@ void Online::StopMultiplayer() {
                 has_pending_connection = false;
             }
         }
+
+        // Also retire direct-IP greetings that never became gameplay peers.
+        // The migration listener and handoff probes have their own lifetime.
+        net.Dispose();
 
         // Clear up on the fly
         SceneGraph* graph = Engine::Instance()->GetSceneGraph();
@@ -2434,7 +2450,7 @@ void Online::MaybeRebuildNavMesh(SceneGraph* sg) {
 static const size_t kLevelFileMaxBytes = 64u << 20;  // (as written; the biggest stock level is ~3 MB)
 static const size_t kLevelChunkBytes = 256u << 10;
 
-void Online::SendLevelFile(HSteamNetConnection conn, const std::string& level) {
+void Online::SendLevelFile(NetConnectionID conn, const std::string& level) {
     if (!IsHosting() || level.empty()) {
         return;
     }
@@ -3516,7 +3532,7 @@ const vector<ChatMessage>& Online::GetChatMessages() const {
     return online_session->chat_messages;
 }
 
-void Online::AddPeer(NetFrameworkConnectionStatusChanged* data) {
+void Online::AddPeer(NetFrameworkConnectionStatusChanged* data, bool greeted) {
     if (IsHosting()) {
         if (IsLobbyFull()) {
             CloseConnection(data->conn_id, ConnectionClosedReason::LOBBY_FULL);
@@ -3529,7 +3545,7 @@ void Online::AddPeer(NetFrameworkConnectionStatusChanged* data) {
             {
                 lock_guard<mutex> guard(online_session->connected_peers_lock);
                 online_session->connected_peers.push_back(peer);
-                online_session->client_connection_manager.AddConnection(peer.peer_id, data->conn_id);
+                online_session->client_connection_manager.AddConnection(peer.peer_id, data->conn_id, greeted);
             }
         }
     } else {
@@ -4948,6 +4964,10 @@ void Online::PlaceAvatar(ObjectID id, const vec3& pos, const vec3& facing, Objec
     if (!IsHosting()) {
         return;
     }
+    if (!vitals || vitals->knocked_out <= 0) {
+        PlayerState seat;
+        if (TryGetPlayerState(seat, id)) CommitRespawnTeam(seat.player_id);
+    }
     if (OwnPlayerCharacter(id) || (IsLocalAvatar(id) && !OwnPlayerCharacterOfAnyone(id))) {
         pending_revives.push_back({id, pos, facing, OnlineClockMs(), course_anchor, vitals ? *vitals : SavedVitals{}});  // (CoopUpdate, outside the calling script)
     } else {
@@ -5178,7 +5198,7 @@ ObjectID Online::GetFreeAvatarID() {
     return avatarID;
 }
 
-void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data) {
+void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data, bool greeted) {
     if (!IsActive()) {
         // Callbacks already queued by GNS/Steam can arrive after Cancel or a
         // terminal callback. They belong to the retiring session, not a new
@@ -5226,6 +5246,11 @@ void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data) {
         }
 
         case NetFrameworkConnectionState::ProblemDetectedLocally: {
+            if (IsClient() && direct_alternative_.exchange(false)) {
+                net.CloseConnection(data->conn_id, ConnectionClosedReason::DISCONNECTED);
+                retry_direct_ = true;
+                break;
+            }
             ConnectionClosedReason reason = data->conn_info.end_reason;
             CloseConnection(data->conn_id, reason);
 
@@ -5248,7 +5273,8 @@ void Online::OnConnectionChange(NetFrameworkConnectionStatusChanged* data) {
         }
 
         case NetFrameworkConnectionState::Connected: {
-            AddPeer(data);
+            direct_alternative_ = false;
+            AddPeer(data, greeted);
             break;
         }
 
@@ -5424,19 +5450,39 @@ void Online::ConnectP2P(uint64_t steam_id) {
     }
 }
 
+void Online::CloseHostBrowser() { HostDirectory::Close(net); }
+
 void Online::ConnectByIPAddress(const string& address) {
-    if (!IsActive()) {
-        StartMultiplayer(MultiplayerMode::Client);
+    if (IsActive() || online_session) return;
+    StartMultiplayer(MultiplayerMode::Client);
+    direct_address_ = address;
+    direct_lookup_ = HostDirectory::Resolve(address);
+    UpdateDirectConnection();
+}
 
-        NetConnectionID conn_id;
-
-        if (net.ConnectByIPAddress(address, &conn_id) == false) {
-            StopMultiplayer();
-        } else {
-            pending_connection = conn_id;  // (closed if the player cancels: StopMultiplayer)
+void Online::UpdateDirectConnection() {
+    if (direct_lookup_) {
+        if (!HostDirectory::Resolved(direct_lookup_, direct_candidates_)) return;
+        direct_lookup_.reset();
+    } else if (!retry_direct_.exchange(false)) return;
+    has_pending_connection = false;
+    while (!direct_candidates_.empty()) {
+        auto candidate = direct_candidates_.front();
+        direct_candidates_.erase(direct_candidates_.begin());
+        direct_alternative_ = !direct_candidates_.empty();
+#ifdef USE_GNS_NETWORK_FRAMEWORK
+        // Leave time for other DNS answers inside the connecting menu deadline.
+        bool opened = net.ConnectByIPAddress(candidate, &pending_connection, direct_candidates_.empty() ? 0 : 3000);
+#else
+        bool opened = net.ConnectByIPAddress(candidate, &pending_connection);
+#endif
+        if (opened) {
             has_pending_connection = true;
+            return;
         }
     }
+    Engine::Instance()->QueueErrorMessage("Connection failed", "Could not resolve or connect to " + direct_address_);
+    QueueStopMultiplayer();
 }
 
 uint8_t Online::GetBindID(string binding_name) {

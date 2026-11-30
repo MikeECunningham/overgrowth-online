@@ -14,6 +14,7 @@
 #include <Graphics/camera.h>
 #include <Editors/map_editor.h>
 #include <Internal/modloading.h>
+#include <Online/host_directory.h>
 #include <Game/level.h>
 #include <Scripting/angelscript/lobby_bindings.h>
 #include <algorithm>
@@ -42,6 +43,7 @@ bool DecodeSlotDefinitions(const Json::Value& saved, std::map<PlayerID, LobbySlo
     if (!saved.isObject() || !saved["version"].isInt() || saved["version"].asInt() != 1 ||
         !saved["auto_admit"].isBool() || !saved["host_slot"].isUInt() || !saved["next_slot_id"].isUInt() ||
         !saved["slots"].isArray() || saved["slots"].size() == 0 || saved["slots"].size() > LobbyAuthority::kMaxSlots) return false;
+    if (saved.isMember("allow_latecomers") && !saved["allow_latecomers"].isBool()) return false;
     std::set<std::string> identities, profiles;
     std::set<uint32_t> orders;
     next = saved["next_slot_id"].asUInt();
@@ -62,6 +64,12 @@ bool DecodeSlotDefinitions(const Json::Value& saved, std::map<PlayerID, LobbySlo
         if (row.isMember("profile") && (kind != "player" || !row["profile"].isString() ||
             row["profile"].asString().empty() || row["profile"].asString().size() > 96 ||
             !profiles.insert(row["profile"].asString()).second)) return false;
+        if (row.isMember("team_reserved") && !row["team_reserved"].isBool()) return false;
+        slot.team_reserved = row.get("team_reserved", false).asBool();
+        if (row.isMember("next_team")) {
+            if (!row["next_team"].isInt() || row["next_team"].asInt() < 1 || row["next_team"].asInt() > 4096) return false;
+            slot.next_team = row["next_team"].asInt();
+        }
         slot.is_bot = kind == "bot";
         if (row.isMember("bot_difficulty")) {
             const auto& choice = row["bot_difficulty"];
@@ -433,7 +441,7 @@ bool Online::BeginLobby(bool local_only) {
 }
 
 PlayerID Online::AddLocalLobbyPlayer(const std::string& name) {
-    if (LobbyMigrationBusy()) return static_cast<PlayerID>(-1);
+    if (LobbyMigrationBusy() || (IsActive() && !LobbyWaiting() && !lobby_allow_latecomers_)) return LobbyAuthority::InvalidPlayer;
     if (IsHosting() && !lobby_auto_admission_) {
         const bool available = std::any_of(lobby_slots_.begin(), lobby_slots_.end(), [this](const std::pair<const PlayerID, LobbySlot>& slot) {
             return !slot.second.is_bot && !online_session->player_states.count(slot.first);
@@ -486,6 +494,31 @@ bool Online::HasSpaceForLobbySlot() const {
            GetLobbySlots().size() < LobbyAuthority::kMaxSlots;
 }
 
+bool Online::OpenLobbySlot(PlayerID actor) {
+    actor = ResolveLobbyActor(actor);
+    if (LobbyMigrationBusy() || !IsLobbyHost(actor)) return false;
+    if (!IsActive() && !EnsureLocalSession()) return false;
+    if (!HasSpaceForLobbySlot()) return false;
+    if (IsClient()) {
+        Json::Value msg; msg["action"] = "open_slot"; msg["actor"] = actor;
+        SubmitLobbyRequest(Encode(msg));
+        return true;
+    }
+    if (!IsHosting()) return false;
+    SyncLobbySlotDefinitions();
+    LobbySlot slot;
+    slot.is_bot = false;
+    slot.id = LobbyAuthority::AllocatePlayerID(LobbySeats(true), 255, 1, next_local_player_id_);
+    slot.uid = NewSlotUID(slot.id);
+    for (const auto& entry : lobby_slots_) slot.order = std::max(slot.order, entry.second.order);
+    ++slot.order;
+    slot.name = "Open slot";
+    slot.team = CampaignMainLobbyTeam();
+    lobby_slots_[slot.id] = slot;
+    BroadcastLobby();
+    return true;
+}
+
 PlayerID Online::AddLobbyBot(const std::string& name, PlayerID actor, BotDifficulty difficulty) {
     actor = ResolveLobbyActor(actor);
     if (LobbyMigrationBusy() || (!name.empty() && !OnlineUtility::IsValidPlayerName(name))) return LobbyAuthority::InvalidPlayer;
@@ -525,7 +558,8 @@ bool Online::EstablishPeerPlayers(PeerID peer, const std::vector<std::string>& n
         })) ++additions;
     size_t available = 0;
     for (const auto& slot : lobby_slots_) if (!slot.second.is_bot && !online_session->player_states.count(slot.first)) ++available;
-    if (!lobby_auto_admission_ && additions > available) return false;
+    if (additions && !LobbyWaiting() && !lobby_allow_latecomers_) return false;
+    if (additions > available && (!lobby_auto_admission_ || additions - available > LobbyAuthority::kMaxSlots - lobby_slots_.size())) return false;
     std::vector<int> screens = peer == LocalPeerID() ? LocalLobbyScreens() : requested_screens;
     std::set<int> unique_screens(screens.begin(), screens.end());
     const bool valid_screens = screens.size() == count && unique_screens.size() == count &&
@@ -643,6 +677,7 @@ Json::Value Online::SaveLobbySlots() const {
     Json::Value result;
     result["version"] = 1;
     result["auto_admit"] = lobby_auto_admission_;
+    result["allow_latecomers"] = lobby_allow_latecomers_;
     result["host_slot"] = lobby_authority_.host;
     result["next_slot_id"] = next_local_player_id_;
     result["slots"] = Json::Value(Json::arrayValue);
@@ -652,6 +687,8 @@ Json::Value Online::SaveLobbySlots() const {
         row["kind"] = slot.is_bot ? "bot" : "player";
         if (slot.bot_difficulty != BotDifficulty::Lobby) row["bot_difficulty"] = int(slot.bot_difficulty);
         row["name"] = slot.name; row["team"] = slot.team;
+        if (slot.team_reserved) row["team_reserved"] = true;
+        if (slot.next_team) row["next_team"] = slot.next_team;
         result["slots"].append(row);
     }
     LocalProfiles::SaveSlots(result);
@@ -744,12 +781,27 @@ bool Online::RestoreLobbySlots(const Json::Value& saved) {
     online_session->player_inputs.clear();
     lobby_authority_ = std::move(authority);
     lobby_auto_admission_ = saved["auto_admit"].asBool();
+    lobby_allow_latecomers_ = saved.get("allow_latecomers", true).asBool();
     next_local_player_id_ = next;
     initialized_appearances.clear();
     if (!lobby_slots_.count(campaign_main_player_id_)) campaign_main_player_id_ = lobby_authority_.host;
     campaign_main_avatar_id_ = -1;
     ApplyLocalLobbyScreens();
     BroadcastLobby();
+    return true;
+}
+
+bool Online::SetLobbyAllowLatecomers(bool allow, PlayerID actor) {
+    actor = ResolveLobbyActor(actor);
+    if (LobbyMigrationBusy() || !IsLobbyHost(actor)) return false;
+    if (!IsActive() && !EnsureLocalSession()) return false;
+    if (IsClient()) {
+        Json::Value msg; msg["action"] = "latecomers"; msg["actor"] = actor; msg["allow"] = allow;
+        SubmitLobbyRequest(Encode(msg));
+    } else {
+        lobby_allow_latecomers_ = allow;
+        BroadcastLobby();
+    }
     return true;
 }
 
@@ -798,7 +850,7 @@ float Online::LobbyBotBaseDifficulty(PlayerID id) const {
 
 bool Online::SetLobbySlotPlayer(PlayerID id, bool player, PlayerID actor) {
     actor = ResolveLobbyActor(actor);
-    if (!LobbyWaiting() || LobbyMigrationBusy() || !IsLobbyHost(actor) || !lobby_slots_.count(id)) return false;
+    if (!IsActive() || LobbyMigrationBusy() || !IsLobbyHost(actor) || !lobby_slots_.count(id)) return false;
     const auto occupied = online_session->player_states.find(id);
     if (occupied != online_session->player_states.end() && !occupied->second.is_bot) return false;
     if (IsClient()) {
@@ -807,17 +859,17 @@ bool Online::SetLobbySlotPlayer(PlayerID id, bool player, PlayerID actor) {
     }
     auto& slot = lobby_slots_.at(id);
     if (slot.is_bot == !player) return true;
+    if (slot.next_team) { slot.team = slot.next_team; slot.team_reserved = true; slot.next_team = 0; }
     if (player) {
-        online_session->player_states.erase(id);
-        online_session->player_inputs.erase(id);
-        Send<OnlineMessages::RemovePlayerState>(id);
+        RetireSlotBot(id);
     } else {
         PlayerState bot;
-        bot.player_id = id; bot.playername = slot.name; bot.team = slot.team; bot.is_bot = true;
+        bot.player_id = id; bot.playername = slot.name == "Open slot" ? "Bot " + std::to_string(slot.order) : slot.name; bot.team = slot.team; bot.is_bot = true;
         bot.local_index = std::numeric_limits<uint32_t>::max(); bot.object_id = -1; bot.screen = 0; bot.controller_id = bot.camera_id = -1;
         online_session->player_states[id] = bot;
     }
     slot.is_bot = !player;
+    if (!player) AssignLobbyBots();
     BroadcastLobby();
     return true;
 }
@@ -924,6 +976,14 @@ void Online::BroadcastLobby() {
     LocalProfiles::SyncRoster();
     SyncLobbySlotDefinitions();
     RefreshLobbyAuthorities();
+    unsigned humans = 0, openings = 0;
+    for (const auto& slot : lobby_slots_) {
+        if (slot.second.is_bot) continue;
+        const auto occupant = online_session->player_states.find(slot.first);
+        if (occupant == online_session->player_states.end()) ++openings;
+        else if (occupant->second.connected) ++humans;
+    }
+    HostDirectory::Publish(humans, openings, lobby_auto_admission_ && HasSpaceForLobbySlot(), lobby_allow_latecomers_, lobby_waiting_);
     // Team IDs also own shared progression wallets and campaign affiliation.
     // Keep their identity when a removed unit leaves a gap in the roster.
     Send<OnlineMessages::LobbyControl>(LobbyPayload());
@@ -1002,6 +1062,7 @@ bool Online::RestoreLobbyForMigration(const std::string& payload, PeerID origin_
     lobby_slots_ = std::move(slot_definitions);
     LocalProfiles::LoadSlots(message["slot_definitions"]);
     lobby_auto_admission_ = message.get("slot_definitions", Json::Value()).get("auto_admit", true).asBool();
+    lobby_allow_latecomers_ = message["slot_definitions"].get("allow_latecomers", true).asBool();
     next_local_player_id_ = std::max(next_local_player_id_, slot_next);
     for (const auto& row : saved) if (row.first >= next_local_player_id_ && row.first != LobbyAuthority::InvalidPlayer) next_local_player_id_ = row.first + 1;
     for (const auto& row : saved) if (row.second.is_bot) online_session->player_states[row.first] = row.second;
@@ -1043,7 +1104,8 @@ void Online::SubmitLobbyRequest(const std::string& payload) {
 }
 
 bool Online::EditLobbyProfile(PlayerID id, PlayerID actor, const std::string& op, const std::string& key, const std::string& value) {
-    if (!LocalProfiles::CanEdit(id, actor)) return false;
+    if (!LocalProfiles::CanEdit(id, actor) &&
+        !(op == "select" && !value.empty() && LocalProfiles::CanAssignGuest(id, actor))) return false;
     if (IsHosting()) return LocalProfiles::Change(id, op, key, value);
     Json::Value message;
     message["action"] = "profile"; message["id"] = id; message["actor"] = actor;
@@ -1077,18 +1139,64 @@ bool Online::RenameLobbyPlayer(PlayerID id, const std::string& name, PlayerID ac
 bool Online::CanSetLobbyTeam(PlayerID id, PlayerID actor) const {
     if (!online_session) return false;
     const auto found = online_session->player_states.find(id);
-    if (found == online_session->player_states.end() && lobby_slots_.count(id)) return LobbyWaiting() && IsLobbyHost(ResolveLobbyActor(actor));
+    if (found == online_session->player_states.end() && lobby_slots_.count(id)) return IsActive() && !LobbyMigrationBusy() && IsLobbyHost(ResolveLobbyActor(actor));
     if (found != online_session->player_states.end() && found->second.is_bot)
         return !LobbyMigrationBusy() && IsActive() && IsLobbyHost(ResolveLobbyActor(actor));
     return !LobbyMigrationBusy() && IsActive() && lobby_authority_.CanSetTeam(LobbySeats(), ResolveLobbyActor(actor), id,
         lobby_host_controls_teams_, UsesLobbyTeams());
 }
 
-bool Online::SetLobbyTeam(PlayerID id, int team, PlayerID actor) {
+bool Online::SetLobbyTeam(PlayerID id, int team, PlayerID actor, bool next_life) {
     actor = ResolveLobbyActor(actor);
     if (!online_session || !CanSetLobbyTeam(id, actor) || team < 1 || team > TeamChoiceLimit(lobby_slots_)) return false;
-    Json::Value request; request["action"] = "team"; request["actor"] = actor; request["id"] = id; request["team"] = team;
+    if (next_life && !LobbyWaiting() && IsFreeForAll() && online_session->player_states.count(id)) return false;
+    Json::Value request; request["action"] = next_life ? "respawn_team" : "team"; request["actor"] = actor; request["id"] = id; request["team"] = team;
     SubmitLobbyRequest(Encode(request)); return true;
+}
+
+namespace {
+MovementObject* TeamBody(SceneGraph* graph, ObjectID id) {
+    auto* object = graph && id != static_cast<ObjectID>(-1) ? graph->GetObjectFromID(id) : nullptr;
+    return object && object->GetType() == _movement_object ? static_cast<MovementObject*>(object) : nullptr;
+}
+void EndTeamLife(MovementObject* body) {
+    if (!body || !body->ASHasVar("knocked_out")) return;
+    if (body->HasFunction("void SetKnockedOut(int)")) body->Execute("if(knocked_out != _dead) SetKnockedOut(_dead);");
+    else body->ASSetIntVar("knocked_out", 2);
+    if (body->HasFunction("void Ragdoll(RagdollType)")) body->Execute("Ragdoll(_RGDL_LIMP);");
+}
+}
+
+bool Online::CommitRespawnTeam(PlayerID id) {
+    auto it = lobby_slots_.find(id);
+    if (!IsHosting() || it == lobby_slots_.end() || !it->second.next_team) return false;
+    auto& slot = it->second;
+    slot.team = slot.next_team;
+    slot.team_reserved = true;
+    slot.next_team = 0;
+    slot.switching_body = static_cast<ObjectID>(-1);
+    slot.observed_down = false;
+    auto seat = online_session->player_states.find(id);
+    if (seat != online_session->player_states.end()) {
+        seat->second.team = slot.team;
+        if (seat->second.object_id != static_cast<ObjectID>(-1)) ApplyManualTeam(id);
+    }
+    BroadcastLobby();
+    return true;
+}
+
+void Online::UpdateRespawnTeams(SceneGraph* graph) {
+    if (!IsHosting() || !online_session) return;
+    for (auto& entry : lobby_slots_) {
+        auto& slot = entry.second;
+        if (!slot.next_team) continue;
+        auto seat = online_session->player_states.find(entry.first);
+        if (seat == online_session->player_states.end() || LobbyWaiting()) { CommitRespawnTeam(entry.first); continue; }
+        auto* body = TeamBody(graph, seat->second.object_id);
+        if (!body || !body->ASHasVar("knocked_out")) continue;
+        if (body->ASGetIntVar("knocked_out")) slot.observed_down = true;
+        else if (slot.observed_down || slot.switching_body != seat->second.object_id) CommitRespawnTeam(entry.first);
+    }
 }
 
 bool Online::SetLobbyScreen(PlayerID id, int screen, PlayerID actor) {
@@ -1119,7 +1227,7 @@ void Online::ApplyLocalLobbyScreens() {
 
 bool Online::CanRemoveLobbyPlayer(PlayerID id, PlayerID actor) const {
     if (online_session && !online_session->player_states.count(id) && lobby_slots_.count(id))
-        return LobbyWaiting() && !LobbyMigrationBusy() && IsLobbyHost(ResolveLobbyActor(actor));
+        return IsActive() && !LobbyMigrationBusy() && IsLobbyHost(ResolveLobbyActor(actor));
     if (online_session) {
         const auto found = online_session->player_states.find(id);
         if (found != online_session->player_states.end() && found->second.is_bot)
@@ -1138,6 +1246,22 @@ void Online::RemoveLocalLobbyProfile(unsigned index) {
     Input::Instance()->RemoveLocalPlayerInput(index);
 }
 
+void Online::RetireSlotBot(PlayerID id) {
+    auto found = online_session->player_states.find(id);
+    if (found == online_session->player_states.end() || !found->second.is_bot) return;
+    ObjectID avatar = found->second.object_id;
+    coop_cutscene_players.erase(avatar);
+    coop_hidden.erase(std::remove(coop_hidden.begin(), coop_hidden.end(), avatar), coop_hidden.end());
+    mode_teams_.erase(GetOriginalID(avatar));
+    initialized_appearances.erase(id);
+    auto* graph = Engine::Instance()->GetSceneGraph();
+    auto* object = graph && avatar != static_cast<ObjectID>(-1) ? graph->GetObjectFromID(avatar) : nullptr;
+    if (object) graph->map_editor->RemoveObject(object, graph);
+    online_session->player_states.erase(found);
+    online_session->player_inputs.erase(id);
+    Send<OnlineMessages::RemovePlayerState>(id);
+}
+
 bool Online::RemoveLobbyPlayer(PlayerID id, PlayerID actor) {
     actor = ResolveLobbyActor(actor);
     if (!CanRemoveLobbyPlayer(id, actor)) return false;
@@ -1154,19 +1278,9 @@ bool Online::RemoveLobbyPlayer(PlayerID id, PlayerID actor) {
     }
     const PlayerState removed = online_session->player_states.at(id);
     if (removed.is_bot) {
-        const CommonObjectID common = GetOriginalID(removed.object_id);
-        coop_cutscene_players.erase(removed.object_id);
-        coop_hidden.erase(std::remove(coop_hidden.begin(), coop_hidden.end(), removed.object_id), coop_hidden.end());
-        mode_teams_.erase(common);
-        initialized_appearances.erase(id);
-        SceneGraph* graph = Engine::Instance()->GetSceneGraph();
-        Object* object = graph && removed.object_id != static_cast<ObjectID>(-1) ? graph->GetObjectFromID(removed.object_id) : nullptr;
-        if (object) graph->map_editor->RemoveObject(object, graph);
+        RetireSlotBot(id);
         FriendlyProgression::ForgetPlayer(id);
         lobby_slots_.erase(id);
-        online_session->player_states.erase(id);
-        online_session->player_inputs.erase(id);
-        Send<OnlineMessages::RemovePlayerState>(id);
         BroadcastLobby();
         return true;
     }
@@ -1459,13 +1573,15 @@ void Online::ApplyAssignedTeam(ObjectID avatar) {
     } else if (roster && CoopCampaign()) {
         SceneGraph* team_scene = Engine::Instance()->GetSceneGraph();
         RefreshCampaignFactions(natural_player_team, natural_team_graph == team_scene && natural_team_level == level_name);
-        if (lobby_force_teams_) team = CampaignTeamTags(roster->team);
+        const auto* slot = GetLobbySlot(roster->player_id);
+        if (lobby_force_teams_ || (slot && slot->team_reserved)) team = CampaignTeamTags(roster->team);
         else {
             // Ignoring lobby teams preserves the mode's current story faction,
             // including scripted allegiance changes, across the whole party.
             SceneGraph* scene = Engine::Instance()->GetSceneGraph();
             Object* main = scene ? scene->GetObjectFromID(CampaignMainAvatarID()) : nullptr;
-            if (main && main->GetType() == _movement_object && main->GetScriptParams()->HasParam("Teams"))
+            const auto* anchor = GetLobbySlot(campaign_main_player_id_);
+            if ((!anchor || !anchor->team_reserved) && main && main->GetType() == _movement_object && main->GetScriptParams()->HasParam("Teams"))
                 team = main->GetScriptParams()->GetStringVal("Teams");
             if (team.empty() || team.find(CampaignFactionPrefix()) != std::string::npos)
                 team = CampaignFactionMainTags().empty() ? natural_player_team : CampaignFactionMainTags();
@@ -1496,8 +1612,11 @@ bool Online::AssignModeTeams(const std::vector<std::pair<ObjectID, int>>& assign
         Object* object = graph->GetObjectFromID(assignment.first);
         if (!object || object->GetType() != _movement_object || assignment.second < 1) return false;
         int team = assignment.second;
-        if (lobby_force_teams_) for (const auto& player : online_session->player_states)
-            if (player.second.object_id == assignment.first) { team = player.second.team; break; }
+        PlayerState player;
+        if (TryGetPlayerState(player, assignment.first)) {
+            const auto* slot = GetLobbySlot(player.player_id);
+            if (lobby_force_teams_ || (slot && slot->team_reserved)) team = player.team;
+        }
         next[GetOriginalID(assignment.first)] = team;
     }
     mode_teams_.swap(next);
@@ -1623,6 +1742,14 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
     if (LobbyMigrationBusy() && action != "snapshot" && action != "device") return;
     if (action == "match_defeat" || action == "match_scores" || action == "match_recover") { MatchScore::Receive(from,message); return; }
     if (IsClient()) {
+        if (from == 0 && action == "team_death" && message["id"].isUInt() && message["avatar"].isInt()) {
+            auto it = online_session->player_states.find(message["id"].asUInt());
+            if (it != online_session->player_states.end() && it->second.peer_id == LocalPeerID() &&
+                int(GetOriginalID(it->second.object_id)) == message["avatar"].asInt()) {
+                EndTeamLife(TeamBody(Engine::Instance()->GetSceneGraph(), it->second.object_id));
+            }
+            return;
+        }
         if (from == 0 && action == "profile_declined" && message["id"].isUInt()) {
             LocalProfiles::Rejected(message["id"].asUInt());
             return;
@@ -1648,6 +1775,10 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
         std::set<PlayerID> incoming_local;
         for (const auto& row : message["players"]) if (!row.get("bot", false).asBool() && row.get("peer", 0).asUInt() == LocalPeerID())
             incoming_local.insert(row.get("id", 0).asUInt());
+        if (!incoming_local.empty() && !direct_address_.empty()) {
+            HostDirectory::Remember(direct_address_);
+            direct_address_.clear();
+        }
         std::vector<unsigned> removed_local;
         const auto previous_local = GetLocalPlayerStates();
         std::set<PlayerID> previous_ids;
@@ -1674,6 +1805,7 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
         if (DecodeSlotDefinitions(message["slot_definitions"], definitions, next_slot)) {
             lobby_slots_ = std::move(definitions);
             lobby_auto_admission_ = message["slot_definitions"]["auto_admit"].asBool();
+            lobby_allow_latecomers_ = message["slot_definitions"].get("allow_latecomers", true).asBool();
             next_local_player_id_ = next_slot;
         }
         ReceiveLobbyModeSettings(message["mode_settings"]);
@@ -1770,13 +1902,22 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
         if (!valid_actor || !message["id"].isUInt() || !message["op"].isString() ||
             !message["key"].isString() || !message["value"].isString()) return;
         const auto id = message["id"].asUInt();
-        if (!LocalProfiles::CanEdit(id, actor) ||
+        const bool assign_guest = message["op"] == "select" && !message["value"].asString().empty() && LocalProfiles::CanAssignGuest(id, actor);
+        if ((!LocalProfiles::CanEdit(id, actor) && !assign_guest) ||
             !LocalProfiles::Change(id, message["op"].asString(), message["key"].asString(), message["value"].asString())) {
             if (const Peer* peer = GetPeerFromID(from)) {
                 Json::Value denied; denied["action"] = "profile_declined"; denied["id"] = id;
                 SendTo<OnlineMessages::LobbyControl>(peer->conn_id, Encode(denied));
             }
         }
+        return;
+    }
+    if (action == "open_slot") {
+        if (valid_actor) OpenLobbySlot(actor);
+        return;
+    }
+    if (action == "latecomers") {
+        if (valid_actor && message["allow"].isBool()) SetLobbyAllowLatecomers(message["allow"].asBool(), actor);
         return;
     }
     if (action == "slot_admission") {
@@ -1834,11 +1975,45 @@ void Online::ReceiveLobbyControl(PeerID from, const std::string& payload) {
         BroadcastLobby();
         return;
     }
-    if (action == "team") {
+    if (action == "team" || action == "respawn_team") {
         const PlayerID id = message.get("id", static_cast<Json::UInt>(-1)).asUInt();
         const int team = message.get("team", 0).asInt();
         if (!valid_actor || !CanSetLobbyTeam(id, actor) || team < 1 || team > TeamChoiceLimit(lobby_slots_)) return;
-        lobby_slots_.at(id).team = team;
+        auto& slot = lobby_slots_.at(id);
+        const auto seat = online_session->player_states.find(id);
+        if (action == "respawn_team" && !LobbyWaiting() && seat != online_session->player_states.end()) {
+            if (IsFreeForAll()) return;
+            auto* body = TeamBody(Engine::Instance()->GetSceneGraph(), seat->second.object_id);
+            if (body && body->ASHasVar("knocked_out")) {
+                int current = AssignedModeTeam(seat->second.object_id);
+                if (!current) current = UsesLobbyTeams() ? seat->second.team : 1;
+                if (slot.next_team) {
+                    slot.next_team = team == current ? 0 : team;
+                    BroadcastLobby();
+                    return;
+                }
+                if (team == current) return;
+                slot.next_team = team;
+                slot.switching_body = seat->second.object_id;
+                slot.observed_down = body->ASGetIntVar("knocked_out") != 0;
+                if (seat->second.peer_id == LocalPeerID()) {
+                    EndTeamLife(body);
+                    slot.observed_down = body->ASGetIntVar("knocked_out") != 0;
+                } else {
+                    const auto* owner = GetPeerFromID(seat->second.peer_id);
+                    if (owner) {
+                        Json::Value death; death["action"] = "team_death"; death["id"] = id;
+                        death["avatar"] = int(GetOriginalID(seat->second.object_id));
+                        SendTo<OnlineMessages::LobbyControl>(owner->conn_id, Encode(death));
+                    }
+                }
+                BroadcastLobby();
+                return;
+            }
+        }
+        if (action == "respawn_team" || seat == online_session->player_states.end() || IsDeathmatch()) slot.team_reserved = true;
+        slot.next_team = 0;
+        slot.team = team;
         if (online_session->player_states.count(id)) {
             online_session->player_states.at(id).team = team;
             ApplyManualTeam(id);

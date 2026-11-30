@@ -70,8 +70,8 @@ void ClientConnectionManager::RemoveConnection(const PeerID peer_id) {
     connection_states.erase(peer_id);
 }
 
-void ClientConnectionManager::AddConnection(const PeerID peer_id, const NetConnectionID net_connection_id) {
-    connection_states.emplace(std::piecewise_construct, std::make_tuple(peer_id), std::make_tuple(new StateVersionCheck(), PendingConnection(net_connection_id)));
+void ClientConnectionManager::AddConnection(const PeerID peer_id, const NetConnectionID net_connection_id, bool greeted) {
+    connection_states.emplace(std::piecewise_construct, std::make_tuple(peer_id), std::make_tuple(new StateVersionCheck(), PendingConnection(net_connection_id, greeted)));
 }
 
 void ClientConnectionManager::ResetConnections() {

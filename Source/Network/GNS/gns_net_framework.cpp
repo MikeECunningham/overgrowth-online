@@ -163,6 +163,10 @@ void GNSNetFramework::Dispose() {
         }
     }
 
+    for (const auto& entry : first_messages) entry.second->Release();
+    first_messages.clear();
+    if (isns) for (const auto& entry : greeting_connections) isns->CloseConnection(entry.first, 0, nullptr, false);
+    greeting_connections.clear();
     connection_id_map.clear();
     connection_id_map_reverse.clear();
     listen_socket_map.clear();
@@ -172,10 +176,11 @@ void GNSNetFramework::Update() {
     if (isns != nullptr) {
         isns->RunCallbacks();  // connection state changes -> OnStatusChanged, on this (network) thread
         UpdateMigrationProbes();
+        UpdateGreetings();
     }
 }
 
-bool GNSNetFramework::ConnectByIPAddress(const std::string& address, NetConnectionID* id) {
+bool GNSNetFramework::ConnectByIPAddress(const std::string& address, NetConnectionID* id, int timeout_ms) {
     if (isns == nullptr) {
         return false;
     }
@@ -194,7 +199,9 @@ bool GNSNetFramework::ConnectByIPAddress(const std::string& address, NetConnecti
 
     LOGI << "GNS: connecting to " << address << " port " << addr.m_port << std::endl;
     std::lock_guard<std::recursive_mutex> guard(maps_lock);
-    HSteamNetConnection connection = isns->ConnectByIPAddress(addr, 0, nullptr);
+    SteamNetworkingConfigValue_t timeout;
+    timeout.SetInt32(k_ESteamNetworkingConfig_TimeoutInitial, timeout_ms);
+    HSteamNetConnection connection = isns->ConnectByIPAddress(addr, timeout_ms ? 1 : 0, timeout_ms ? &timeout : nullptr);
 
     if (connection == k_HSteamNetConnection_Invalid) {
         return false;
@@ -255,6 +262,8 @@ void GNSNetFramework::CloseListenSocket(NetListenSocketID listen_socket_id) {
 
 void GNSNetFramework::CloseConnection(NetConnectionID conn_id, ConnectionClosedReason reason) {
     std::lock_guard<std::recursive_mutex> guard(maps_lock);
+    auto first = first_messages.find(conn_id);
+    if (first != first_messages.end()) { first->second->Release(); first_messages.erase(first); }
     auto it = connection_id_map.find(conn_id);
 
     if (it != connection_id_map.end()) {
@@ -312,15 +321,19 @@ void GNSNetFramework::OnStatusChanged(SteamNetConnectionStatusChangedCallback_t*
     // SteamAPI_RunCallbacks (main thread) and our RunCallbacks (network thread)
     // can both deliver these in the Steam build: one at a time, in order
     std::lock_guard<std::mutex> one_at_a_time(status_lock);
-    if (HandleMigrationStatus(data)) return;
+    if (HandleMigrationStatus(data) || HandleGreetingStatus(data)) return;
 
     NetFrameworkConnectionStatusChanged changed;
     {
         std::lock_guard<std::recursive_mutex> guard(maps_lock);
 
         if (data->m_info.m_eState == k_ESteamNetworkingConnectionState_Connecting &&
+            data->m_info.m_hListenSocket != k_HSteamListenSocket_Invalid &&
             connection_id_map_reverse.find(data->m_hConn) == connection_id_map_reverse.end()) {
-            // An incoming connection on our listen socket
+            // A queued callback can outlive the listening session.
+            if (std::none_of(listen_socket_map.begin(), listen_socket_map.end(), [&](const std::pair<const NetListenSocketID, HSteamListenSocket>& l) {
+                return l.second == data->m_info.m_hListenSocket;
+            })) return;
             NetConnectionID connection_id = GetFreeConnectionID();
             connection_id_map[connection_id] = data->m_hConn;
             connection_id_map_reverse[data->m_hConn] = connection_id;
@@ -345,12 +358,7 @@ void GNSNetFramework::OnStatusChanged(SteamNetConnectionStatusChangedCallback_t*
     }
 
     if (isns && data->m_info.m_eState == k_ESteamNetworkingConnectionState_Connected) {
-        // Keep causal game events in one reliable lane. Pose streams and
-        // disposable one-shot sounds cannot block its ordered delivery.
-        const int priorities[] = {0, 0, 0};
-        const uint16 weights[] = {64, 32, 1};
-        const EResult lanes = isns->ConfigureConnectionLanes(data->m_hConn, 3, priorities, weights);
-        if (lanes != k_EResultOK) LOGE << "GNS: could not configure traffic lanes: " << (int)lanes << std::endl;
+        ConfigureGameLanes(data->m_hConn);
     }
 
     changed.conn_info.end_reason = static_cast<ConnectionClosedReason>(data->m_info.m_eEndReason);
@@ -367,12 +375,27 @@ void GNSNetFramework::OnStatusChanged(SteamNetConnectionStatusChangedCallback_t*
     }
 }
 
+void GNSNetFramework::ConfigureGameLanes(HSteamNetConnection connection) {
+    // Keep causal game events in one reliable lane. Pose streams and
+    // disposable one-shot sounds cannot block its ordered delivery.
+    const int priorities[] = {0, 0, 0};
+    const uint16 weights[] = {64, 32, 1};
+    const EResult lanes = isns->ConfigureConnectionLanes(connection, 3, priorities, weights);
+    if (lanes != k_EResultOK) LOGE << "GNS: could not configure traffic lanes: " << (int)lanes << std::endl;
+}
+
 int GNSNetFramework::ReceiveMessageOnConnection(NetConnectionID conn_id, NetworkingMessage* networking_message) {
     std::lock_guard<std::recursive_mutex> guard(maps_lock);
     auto connection = connection_id_map.find(conn_id);
 
     if (isns == nullptr || connection == connection_id_map.end()) {
         return -1;
+    }
+    auto first = first_messages.find(conn_id);
+    if (first != first_messages.end()) {
+        *networking_message = NetworkingMessage(first->second);
+        first_messages.erase(first);
+        return 1;
     }
     const HSteamNetConnection handle = connection->second;
     if (handle == k_HSteamNetConnection_Invalid) return 0;  // terminal callback; peer cleanup is queued

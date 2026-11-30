@@ -26,6 +26,8 @@
 #include <Network/net_framework_common.h>
 #include <Logging/logdata.h>
 #include <Online/online.h>
+#include <Online/host_directory.h>
+#include <Internal/config.h>
 
 #include <SDL_endian.h>
 
@@ -36,7 +38,10 @@
 using std::endl;
 using std::vector;
 
-static const uint16_t default_port = 25743;
+uint16_t BasicNetFramework::DefaultPort() {
+    int port = config["mp_port"].toNumber<int>();
+    return port > 0 && port <= 65535 ? static_cast<uint16_t>(port) : 25743;
+}
 
 static const uint16_t MESSAGE_HEADER_SIZE = 4;
 
@@ -52,7 +57,7 @@ uint64_t NetworkingMessage::GetSize() const {
 }
 
 void NetworkingMessage::Release() {
-    delete data;
+    delete[] data;
     data = nullptr;
     size = 0;
 }
@@ -89,7 +94,11 @@ void BasicNetFramework::Initialize() {
 }
 
 void BasicNetFramework::Dispose() {
-    SDLNet_FreeSocketSet(socket_set);
+    while (!probes.empty()) CloseHostProbe(probes.begin()->first);
+    while (!connection_id_map.empty()) CloseConnection(connection_id_map.begin()->first, ConnectionClosedReason::DISCONNECTED);
+    while (!listen_socket_map.empty()) CloseListenSocket(listen_socket_map.begin()->first);
+    if (socket_set) SDLNet_FreeSocketSet(socket_set);
+    socket_set = nullptr;
 }
 
 void BasicNetFramework::Update() {
@@ -98,19 +107,16 @@ void BasicNetFramework::Update() {
         TCPsocket new_socket = SDLNet_TCP_Accept(it.second);
 
         if (new_socket != nullptr) {
-            NetConnectionID new_connection_id = GetFreeConnectionID();
+            NetConnectionID new_connection_id = greetings.size() < 64 && connection_id_map.size() < 254 ? GetFreeConnectionID() : 0;
             if (new_connection_id > 0) {
                 SDLNet_AddSocket(socket_set, (SDLNet_GenericSocket)new_socket);
                 connection_id_map[new_connection_id] = new_socket;
                 connection_id_map_reverse[new_socket] = new_connection_id;
                 connection_status.emplace(new_connection_id, NetConnectionStatus());
 
-                NetFrameworkConnectionStatusChanged status_changed;
-                status_changed.conn_id = new_connection_id;
-                status_changed.conn_info.connection_state = NetFrameworkConnectionState::Connecting;
-
-                // This call must result in the called either calling AcceptConnection or CloseConnection on the given socket.
-                online->OnConnectionChange(&status_changed);
+                auto packet = HostDirectory::Hello();
+                greetings[new_connection_id] = SDL_GetTicks();
+                SendMessageToConnection(new_connection_id, packet.data(), uint32_t(packet.size()), true, true);
             } else {
                 LOGE << "Got an incoming connection, but there are too many already, dropping it" << std::endl;
                 SDLNet_TCP_Close(new_socket);
@@ -119,6 +125,7 @@ void BasicNetFramework::Update() {
     }
 
     // Check for, get and buffer data from sockets.
+    std::vector<NetConnectionID> disconnected;
     int nr_sockets = SDLNet_CheckSockets(socket_set, 0);
     if (nr_sockets > 0) {
         for (auto it : connection_id_map) {
@@ -134,21 +141,13 @@ void BasicNetFramework::Update() {
                     int recv_size = SDLNet_TCP_Recv(it.second, ncs->buf.data() + ncs->count, ncs->buf.size() - ncs->count);
 
                     if (recv_size > 0) {
-                        /*
-                        char* data_as_string = new char[recv_size+1];
-                        data_as_string[recv_size] = '\0';
-                        memcpy(data_as_string, ncs->buf.data() + ncs->count, recv_size);
-
-                        LOGW << "Received Data: \"" << data_as_string << "\"" << endl;
-                        */
-
                         ncs->count += recv_size;
                     } else {
-                        LOGF << "Got an error on socket, something is broken, this should trigger a disconnect" << std::endl;
-                        // TODO, set a flag to trigger a disconnect.
+                        disconnected.push_back(it.first);
+                        continue;
                     }
 
-                    if (ncs->count > MESSAGE_HEADER_SIZE) {
+                    while (ncs->count >= MESSAGE_HEADER_SIZE) {
                         uint32_t message_size = SDL_SwapBE16(((uint16_t*)ncs->buf.data())[0]);
                         uint32_t block_size = message_size + MESSAGE_HEADER_SIZE;
                         uint32_t remainder_size = ncs->count - block_size;
@@ -171,15 +170,35 @@ void BasicNetFramework::Update() {
                                 memmove(ncs->buf.data(), ncs->buf.data() + block_size, remainder_size);
                             }
                             ncs->count = remainder_size;
-                            assert(remainder_size >= 0);
 
                             ncs->messages.push_back(msg);
-                        }
+                            if (greetings.erase(it.first)) {
+                                NetFrameworkConnectionStatusChanged joined{};
+                                joined.conn_id = it.first;
+                                joined.conn_info.connection_state = NetFrameworkConnectionState::Connected;
+                                online->OnConnectionChange(&joined, true);
+                            }
+                        } else break;
                     }
                 } else {
                     LOGF << "Missing connection status structure." << std::endl;
                 }
             }
+        }
+    }
+    for (const auto& g : greetings)
+        if (SDL_GetTicks() - g.second > 15000 && std::find(disconnected.begin(), disconnected.end(), g.first) == disconnected.end())
+            disconnected.push_back(g.first);
+    for (auto id : disconnected) {
+        if (greetings.erase(id)) CloseConnection(id, ConnectionClosedReason::DISCONNECTED);
+        else {
+            // The game queues peer removal. Stop reporting EOF while it retires.
+            SDLNet_DelSocket(socket_set, reinterpret_cast<SDLNet_GenericSocket>(connection_id_map.at(id)));
+            NetFrameworkConnectionStatusChanged closed{};
+            closed.conn_id = id;
+            closed.conn_info.end_reason = ConnectionClosedReason::DISCONNECTED;
+            closed.conn_info.connection_state = NetFrameworkConnectionState::ClosedByPeer;
+            online->OnConnectionChange(&closed);
         }
     }
 }
@@ -193,7 +212,10 @@ bool BasicNetFramework::ConnectByIPAddress(const string& address, NetConnectionI
     if (*id != 0) {
         IPaddress addr;
 
-        int ret = SDLNet_ResolveHost(&addr, address.c_str(), default_port);
+        auto split = address.find(':');
+        if (split == std::string::npos || split != address.rfind(':')) return false;
+        auto host = address.substr(0, split);
+        int ret = SDLNet_ResolveHost(&addr, host.c_str(), static_cast<Uint16>(std::stoi(address.substr(split + 1))));
         if (ret == 0) {
             TCPsocket socket;
 
@@ -212,11 +234,11 @@ bool BasicNetFramework::ConnectByIPAddress(const string& address, NetConnectionI
 
                 return true;
             } else {
-                LOGE << "Unable to open socket to resolved address: " << address << ":" << default_port << std::endl;
+                LOGE << "Unable to open socket to resolved address: " << address << std::endl;
                 LOGE << "Error: " << SDLNet_GetError() << std::endl;
             }
         } else {
-            LOGE << "Unable to resolve host " << address << ":" << default_port << std::endl;
+            LOGE << "Unable to resolve host " << address << std::endl;
         }
     } else {
         LOGE << "Ran out of NetConnectionID's" << std::endl;
@@ -230,7 +252,7 @@ NetListenSocketID BasicNetFramework::CreateListenSocketIP(const string& local_ad
 
     if (socket_id != 0) {
         IPaddress addr;
-        SDLNet_ResolveHost(&addr, NULL, default_port);
+        SDLNet_ResolveHost(&addr, NULL, DefaultPort());
 
         TCPsocket socket;
         socket = SDLNet_TCP_Open(&addr);
@@ -239,7 +261,7 @@ NetListenSocketID BasicNetFramework::CreateListenSocketIP(const string& local_ad
             listen_socket_map_reverse[socket] = socket_id;
             return socket_id;
         } else {
-            LOGE << "Unable to open a listen socket on port " << default_port << "(" << SDLNet_GetError() << ")" << std::endl;
+            LOGE << "Unable to open a listen socket on port " << DefaultPort() << "(" << SDLNet_GetError() << ")" << std::endl;
         }
     } else {
         LOGE << "Ran out of NetListenSocketID's" << std::endl;
@@ -266,6 +288,8 @@ void BasicNetFramework::CloseConnection(NetConnectionID conn_id, ConnectionClose
         SDLNet_DelSocket(socket_set, (SDLNet_GenericSocket)socket_it->second);
         SDLNet_TCP_Close(socket_it->second);
         connection_id_map_reverse.erase(socket_it->second);
+        greetings.erase(conn_id);
+        for (auto& msg : connection_status[conn_id].messages) msg.Release();
         connection_status.erase(socket_it->first);
         connection_id_map.erase(socket_it->first);
     }

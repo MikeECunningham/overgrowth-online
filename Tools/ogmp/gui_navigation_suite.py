@@ -191,11 +191,11 @@ def _native_scroll(ctx):
         assert visited[-1]['nav_id'] == zlib.crc32(b'Public game', window['id']), 'last hosting option is unreachable'
         image = g.shot('native_controller_scrolled')
         for _ in range(16):
-            if g.ui()['nav_id'] == zlib.crc32(b'Add slot', window['id']): break
+            if g.ui()['nav_id'] == zlib.crc32(b'Open slot', window['id']): break
             g.pad(11)
         top = next(w for w in g.ui()['windows'] if w['name'] == 'Hosting options')
         assert top['scroll_y'] < window['scroll_y'], 'Up did not scroll back toward the first option'
-        assert g.ui()['nav_id'] == zlib.crc32(b'Add slot', top['id']), 'first hosting option is unreachable'
+        assert g.ui()['nav_id'] == zlib.crc32(b'Open slot', top['id']), 'first hosting option is unreachable'
         assert g.probe('GetLocalKeyboardPlayerIndex()') == '-1'
         assert g.probe('LobbyAddBot() && LobbyStart()') == 'true'
         _ready(g.inst, 'Magma_Arena.xml')
@@ -393,7 +393,7 @@ def _legacy(ctx):
         for _ in range(10):
             team_down.append(g.probe('team_scroll_offset+"|"+GetCurrentControllerItemName()'))
             g.pad(12)
-        assert any(item.startswith('2|team_row_5') for item in team_down), 'read-only Teams rows cannot scroll'
+        assert any(item.startswith('3|team_row_5') for item in team_down), 'read-only Teams rows cannot scroll'
         team_image = g.shot('legacy_controller_teams_bottom')
         for _ in range(10):
             g.pad(11)

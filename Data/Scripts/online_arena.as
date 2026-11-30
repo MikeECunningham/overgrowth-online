@@ -670,6 +670,15 @@ void StartRound(bool resume = false) {
 
 // Every fighter to its spot, stood up (and the bots held until "Fight!")
 void PlaceFighters() {
+    bool changed = false;
+    for(uint k = 0; k < roster.length() && k < fighter_teams.length(); ++k) {
+        int team = LobbyApplyRespawnTeam(roster[k]);
+        if(team > 0 && team != fighter_teams[k]) {
+            fighter_teams[k] = team;
+            changed = true;
+        }
+    }
+    if(changed) ConfigureFighterSpots();
     for(uint k = 0; k < roster.length(); ++k) {
         int id = roster[k];
         vec3 pos, facing;
@@ -1217,6 +1226,15 @@ void ConfigureMatchTeams() {
         for(int t = 0; t < count; ++t)
             for(int member = 0; member < quota[t]; ++member) fighter_teams[order[at++]] = t + 1;
     }
+    // Pick spawn points using the teams accepted by the host, including reserved slots.
+    if(LobbyAssignModeTeams(roster, fighter_teams)) {
+        for(int k = 0; k < n; ++k) fighter_teams[k] = LobbyGetAssignedTeam(roster[k]);
+    }
+    ConfigureFighterSpots();
+}
+
+void ConfigureFighterSpots() {
+    int n = int(roster.length());
     array<int> distinct;
     for(int k = 0; k < n; ++k) if(distinct.find(fighter_teams[k]) < 0) distinct.insertLast(fighter_teams[k]);
     array<int> occupied(distinct.length(), 0);
@@ -1238,7 +1256,6 @@ void ConfigureMatchTeams() {
                 (offset / int(candidates.length())) * int(spots.length());
         } else fighter_spots[k] = 0;
     }
-    LobbyAssignModeTeams(roster, fighter_teams);
     string report = "ohl arena teams " + battle_name;
     for(int k = 0; k < n; ++k) report += " #" + roster[k] + " " + fighter_teams[k];
     level.SendMessage(report);

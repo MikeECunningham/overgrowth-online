@@ -1787,3 +1787,11 @@ def _deathmatch(ctx):
 
 
 SCENARIOS["deathmatch"] = _deathmatch
+
+
+def _saved_hosts(ctx):
+    from .saved_hosts_suite import saved_hosts
+    return saved_hosts(ctx)
+
+
+SCENARIOS["saved_hosts"] = _saved_hosts

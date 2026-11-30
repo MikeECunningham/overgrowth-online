@@ -30,6 +30,7 @@
 #include <Online/online_message_handler.h>
 #include <Online/state_machine.h>
 #include <Online/lobby_authority.h>
+namespace HostDirectory { struct Lookup; }
 #include <memory>
 #include <array>
 
@@ -510,7 +511,7 @@ class Online {
     // (the host: who got the level's file with the level change; their handshake that follows doesn't
     // send it again)
     std::string level_file_broadcast_;
-    std::set<HSteamNetConnection> level_file_broadcast_to_;
+    std::set<NetConnectionID> level_file_broadcast_to_;
     void SendAvatarPaletteChange(const OGPalette& palette, ObjectID object_id);
     bool IsAvatarPossessed(ObjectID avatar_id);
     void PossessAvatar(PlayerID player_id, ObjectID object_id);
@@ -664,7 +665,7 @@ class Online {
     // A level the guests can't have (from the host's write folder: its own, saved) goes to them as a
     // file before they're told to load it: to one guest joining (conn) or to all (conn 0). A guest
     // keeps it in its write folder (Data/Levels/_online/) and loads that
-    void SendLevelFile(HSteamNetConnection conn, const std::string& level);
+    void SendLevelFile(NetConnectionID conn, const std::string& level);
     void ReceiveLevelChunk(const std::string& name, int part, int parts, const std::string& bytes);  // guest
     std::string ReceivedLevel(const std::string& name) const;  // guest: ours for the host's name, or ""
     int level_files_sent = 0, level_files_received = 0;  // (the test bridge's)
@@ -838,6 +839,11 @@ class Online {
     // A client's connection to the host as it is being made (cancel closes it)
     NetConnectionID pending_connection = 0;
     bool has_pending_connection = false;
+    std::shared_ptr<HostDirectory::Lookup> direct_lookup_;
+    std::string direct_address_;
+    std::vector<std::string> direct_candidates_;
+    std::atomic<bool> direct_alternative_{false}, retry_direct_{false};
+    void UpdateDirectConnection();
     // Server browser (public games: SteamworksMatchmaking)
     void RequestPublicGames();
     string PublicGames();
@@ -906,7 +912,7 @@ class Online {
     vector<ObjectID> GetLocalAvatarIDs() const;
     PlayerState GenerateHostPlayerState() const;
 
-    void OnConnectionChange(NetFrameworkConnectionStatusChanged* data);
+    void OnConnectionChange(NetFrameworkConnectionStatusChanged* data, bool greeted = false);
 
     void BroadcastChatMessage(const string& chat_message);
     void SendRawChatMessage(const string& raw_chat_entry);
@@ -914,7 +920,7 @@ class Online {
     void RemoveOldChatMessages(float threshold);
     const vector<ChatMessage>& GetChatMessages() const;
 
-    void AddPeer(NetFrameworkConnectionStatusChanged* data);
+    void AddPeer(NetFrameworkConnectionStatusChanged* data, bool greeted);
     Peer* GetPeerFromConnection(NetConnectionID conn_id);
     Peer* GetPeerFromID(PeerID peer_id);
 
@@ -930,6 +936,7 @@ class Online {
     void AddFreeAvatarId(uint32_t id);
     void CreateListenSocketIP(const string& localAddress);
     void ConnectByIPAddress(const string& address);
+    void CloseHostBrowser();
     void ConnectP2P(uint64_t steam_id);  // Steam: to the host of the lobby we joined
 
     bool NetFrameworkHasFriendInviteOverlay() const;
@@ -961,6 +968,9 @@ class Online {
                          BotDifficulty difficulty = BotDifficulty::Lobby);
     std::vector<LobbySlot> GetLobbySlots() const;
     const LobbySlot* GetLobbySlot(PlayerID id) const;
+    bool OpenLobbySlot(PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool LobbyAllowLatecomers() const { return lobby_allow_latecomers_; }
+    bool SetLobbyAllowLatecomers(bool allow, PlayerID actor = LobbyAuthority::InvalidPlayer);
     bool LobbyAutoAdmission() const { return lobby_auto_admission_; }
     bool SetLobbyAutoAdmission(bool automatic, PlayerID actor = LobbyAuthority::InvalidPlayer);
     bool SetLobbySlotPlayer(PlayerID slot, bool player, PlayerID actor = LobbyAuthority::InvalidPlayer);
@@ -1000,7 +1010,9 @@ class Online {
     bool RenameLobbyPlayer(PlayerID id, const std::string& name, PlayerID actor = LobbyAuthority::InvalidPlayer);
     bool CanRenameLobbyPlayer(PlayerID id, PlayerID actor = LobbyAuthority::InvalidPlayer) const;
     bool CanSetLobbyTeam(PlayerID id, PlayerID actor = LobbyAuthority::InvalidPlayer) const;
-    bool SetLobbyTeam(PlayerID id, int team, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool SetLobbyTeam(PlayerID id, int team, PlayerID actor = LobbyAuthority::InvalidPlayer, bool next_life = false);
+    bool CommitRespawnTeam(PlayerID id);
+    void UpdateRespawnTeams(SceneGraph* graph);
     bool SetLobbyScreen(PlayerID id, int screen, PlayerID actor = LobbyAuthority::InvalidPlayer);
     bool CanRemoveLobbyPlayer(PlayerID id, PlayerID actor = LobbyAuthority::InvalidPlayer) const;
     bool RemoveLobbyPlayer(PlayerID id, PlayerID actor = LobbyAuthority::InvalidPlayer);
@@ -1076,7 +1088,7 @@ class Online {
     int remote_lobby_save_slot_ = -1;
     PlayerID next_local_player_id_ = 256;
     std::map<PlayerID, LobbySlot> lobby_slots_;
-    bool lobby_auto_admission_ = true;
+    bool lobby_auto_admission_ = true, lobby_allow_latecomers_ = true;
     void SyncLobbySlotDefinitions();
     bool StageLobbySlots(const Json::Value& saved, std::map<PlayerID, LobbySlot>& slots,
                          std::map<PlayerID, PlayerState>& players, LobbyAuthority::State& authority, PlayerID& next) const;
@@ -1087,6 +1099,7 @@ class Online {
     std::vector<LobbyAuthority::Seat> LobbySeats(bool include_bots = false) const;
     PlayerID ResolveLobbyActor(PlayerID actor) const;
     void ApplyManualTeam(PlayerID id);
+    void RetireSlotBot(PlayerID id);
     void ApplyLocalLobbyScreens();
     // Explicitally disable copy constructors and assignment to prevent misuse.
     Online(const Online&) = delete;

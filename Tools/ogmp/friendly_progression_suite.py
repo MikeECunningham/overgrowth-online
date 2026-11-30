@@ -327,7 +327,7 @@ def progression_handicaps(ctx):
     host_id = next(p["id"] for p in rows if p["host"])
     first, second = [p["id"] for p in sorted(rows, key=lambda p: p["local_index"]) if p["peer_id"] != 255]
     wait(lambda: _probe(guest, 'LobbyGetModeSetting("progression")') == "1", "progression available on guest")
-    assert _probe(host, "LobbyAddSlot()") == "true"
+    assert _probe(host, "LobbyAddBot()") == "true"
     bot = next(p["id"] for p in _rows(host) if p["bot"])
     assert not toggle(host, bot)
     assert _probe(host, f"LobbySetSlotPlayer({bot},true)") == "true"

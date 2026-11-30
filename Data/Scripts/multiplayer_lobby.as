@@ -395,7 +395,7 @@ void DrawPlayersForm(const vec2 &in position, const vec2 &in size, float scale) 
             @profile = LobbyProfile(player.id);
             DrawProfileSelector(profile, scale);
         } else {
-            array<string> slot_types = {"Bot", "Player"};
+            array<string> slot_types = {"Bot", "Open slot"};
             int slot_type = player.bot ? 0 : 1;
             ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy() || (!player.bot && !player.placeholder));
             ImGui_PushItemWidth(-1.0f);
@@ -646,8 +646,8 @@ void DrawHostingForm(const vec2 &in position, const vec2 &in size, float scale, 
     }
     bool can_edit = LobbyIsHost() && !LobbyMigrationBusy();
     ImGui_BeginDisabled(!can_edit);
-    if(MPButton("Add slot", vec2(-1.0f, 40.0f * scale))) { if(!LobbyAddSlot()) notice = "Could not add a slot."; }
-    LobbyHint("Add a unit slot. It starts as a bot and can be switched to a player placeholder.");
+    if(MPButton("Open slot", vec2(-1.0f, 40.0f * scale))) { if(!LobbyAddSlot()) notice = "Could not add a slot."; }
+    LobbyHint("Reserve a seat for a joining player. Choose its team or assign a bot in Players.");
     ImGui_EndDisabled();
     ImGui_Separator();
     // The form itself scrolls. A nested child would be a separate controller
@@ -668,6 +668,9 @@ void DrawHostingForm(const vec2 &in position, const vec2 &in size, float scale, 
         LobbyHint("Legacy uses whole-body metal armor. Weighted adds protection by material and body region. Localized checks the point of impact.");
         ImGui_Spacing();
     }
+    bool late = LobbyGetAllowLatecomers();
+    if(MPCheckbox("Allow latecomers", late)) LobbySetAllowLatecomers(late);
+    LobbyHint("Allow new network players and split-screen controllers to join after the game starts.");
     bool all_pause = LobbyGetAllowAllPause();
     if(MPCheckbox("Everyone may pause", all_pause)) {
         LobbySetAllowAllPause(all_pause);

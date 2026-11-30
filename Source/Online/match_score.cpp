@@ -313,9 +313,12 @@ void Update(SceneGraph* graph) {
         std::vector<std::pair<ObjectID, int>> assignments;
         std::vector<PlayerState> unassigned;
         int population[2] = {};
+        bool changed = false;
         for (const auto& seat : roster) {
             if ((!seat.connected && !seat.is_bot) || !Actor(seat.object_id)) continue;
             int team = Net()->AssignedModeTeam(seat.object_id);
+            const auto* slot = Net()->GetLobbySlot(seat.player_id);
+            if (!team && slot && slot->team_reserved) { team = seat.team; changed = true; }
             if (!team) unassigned.push_back(seat);
             else {
                 assignments.emplace_back(seat.object_id, team);
@@ -331,7 +334,7 @@ void Update(SceneGraph* graph) {
             ++population[index];
             assignments.emplace_back(seat.object_id, index + 1);
         }
-        if (!unassigned.empty()) Net()->AssignModeTeams(assignments);
+        if (changed || !unassigned.empty()) Net()->AssignModeTeams(assignments);
     }
     std::set<int> groups, remaining;
     std::string survivor;
@@ -363,6 +366,7 @@ void Update(SceneGraph* graph) {
             Apply(seat.object_id, -1, {});
             if (Lives() && state.scores[seat.player_id].deaths >= Lives()) continue;
         }
+        Net()->CommitRespawnTeam(seat.player_id);
         vec3 spot = Spawn(seat, roster, initial ? a->position : life.spawn);
         state.defeated.erase(seat.object_id);
         life.avatar = seat.object_id;

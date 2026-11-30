@@ -31,6 +31,7 @@ struct PendingConnection {
     // Request replies
     int build_id = 0;
     std::string oo_version;  // Overgrowth Online: the client's package version
+    bool version_requested = false;
     bool received_version = false;
 
     bool received_client_params = false;
@@ -45,7 +46,7 @@ struct PendingConnection {
     bool finished_loading = false;
     bool finished_sending_persistent_queue = false;
 
-    PendingConnection(NetConnectionID net_connection_id) : net_connection_id(net_connection_id) {}
+    PendingConnection(NetConnectionID id, bool greeted = false) : net_connection_id(id), version_requested(greeted) {}
     PendingConnection() {}
 };
 

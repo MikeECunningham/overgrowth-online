@@ -92,8 +92,8 @@ void FocusProfileSelector() {
 }
 
 void DrawProfileSelector(LobbyProfileRow@ row, float scale) {
-    bool editable = row.view["can_edit"].asBool() && !LobbyMigrationBusy();
-    ImGui_BeginDisabled(!editable);
+    bool editable = row.view["can_edit"].asBool();
+    ImGui_BeginDisabled((!editable && !row.view["can_assign"].asBool()) || LobbyMigrationBusy());
     ImGui_PushItemWidth(-1);
     if(new_profile_seat == int(row.seat)) {
         bool focus_keys = focus_profile_name && profile_keyboard;
@@ -130,7 +130,7 @@ void DrawProfileSelector(LobbyProfileRow@ row, float scale) {
         if(MPBeginCombo("##profile", row.name == "" ? "Stay as Guest" : row.name)) {
             if(MPComboOption("Stay as Guest", row.name == "")) { picked = ""; change = true; }
             if(row.name == "") ImGui_SetItemDefaultFocus();
-            if(MPComboOption("New Profile", false)) { choosing_new = true; change = true; }
+            if(editable && MPComboOption("New Profile", false)) { choosing_new = true; change = true; }
             array<string> occupied;
             for(uint i = 0; i < lobby_players.length(); ++i) {
                 LobbyPlayer other = lobby_players[i];
@@ -158,7 +158,7 @@ void DrawProfileSelector(LobbyProfileRow@ row, float scale) {
                     focus_profile_name = true;
                     profile_keyboard = LobbyCurrentLocalPlayerIndex() != GetLocalKeyboardPlayerIndex();
                 }
-            } else if(!EditLobbyProfile(row, "select", "", picked)) {
+            } else if(picked != row.name && !EditLobbyProfile(row, "select", "", picked)) {
                 row.problem = "This profile is unavailable.";
             }
         }

@@ -1531,6 +1531,7 @@ IF(BUILD_OVERGROWTH)
             SET(STEAM_LIB_PATH "${STEAMWORKS_SDK}/redistributable_bin/${WINDOWS_LIB_DIR}/steam_api.lib")
         ENDIF()
         TARGET_LINK_LIBRARIES(Overgrowth
+            ws2_32
             openal32
             opengl32
             libogg

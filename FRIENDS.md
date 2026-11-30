@@ -72,15 +72,17 @@ Open **Main menu → Mods → Overhaul** to enable the copy that comes with a so
 
 1. Launch the fork and open **Multiplayer**.
 2. One person chooses **Host**, then selects the mode and map. Choose **Traditional** or **Scaling** at the top of the lobby; **Difficulty** contains the base preset and all scaling options, including physical equipment and optional time, level/match and performance rules. These progression rules start Off. Hover or focus controls for descriptions.
-3. Everyone else chooses **Connect** and enters the host's IP address.
+3. Everyone else chooses **Connect** and enters the host's hostname or IP address, or selects a saved host.
 4. Add local players by pressing a button on their controllers. If a controller owns P1, **Enter** adds the keyboard/mouse as another player.
 5. The host starts when everyone is present. The designated host can use **End game** to return everyone to the same lobby.
 
-On a LAN, use the host's LAN address. Across the internet, the host may need to allow and forward **UDP 25744** to their computer. The source builds above use direct-IP networking. Steam invitations, friends-list joining and Valve relays use a separate Steamworks build; see [RELEASE.md](RELEASE.md).
+Enter a hostname or IP address in **Multiplayer → Connect**. Add a port when the host uses a custom one, for example `games.example.net:27015` or `[::1]:27015`. Successful direct connections appear under **Saved hosts**. Use **Save address** to add one in advance, **Edit** to rename or remove it, and select its name to reconnect. The list checks each host in the background and shows ping, human players, and whether you can join. Hosts running older builds may only show their online status.
+
+On a LAN, use the host's LAN address or a name that resolves on your network. Across the internet, the host may need to allow and forward **UDP 25744** to their computer. The host list uses that same game port. Steam invitations, friends-list joining and Valve relays require a Steamworks build. [Release guide](RELEASE.md)
 
 Keep the same fork version and enabled mods on every machine. Local players can join in the lobby or during play; reconnecting a controller restores its existing player. Each player can open their own Start menu without stopping multiplayer; the designated host has the default shared-pause authority.
 
-The host can use **Add bot** in the lobby or pause menu. Bots have roster entries
+The host can choose **Open slot**, then assign a bot to that seat in the lobby or under **Pause → Players**. Bots have roster entries
 with names and teams, and the host can remove them. They do not add screens or
 use controllers. In Arena, newly added bots join the next round; its usual
 random team/FFA rules apply unless **Force lobby teams** is checked.
@@ -98,9 +100,7 @@ screens, player management and shared settings. **Promote to host** transfers
 match authority; selecting someone on another computer performs a pregame
 server handoff. Wait for its completion before the original host disconnects.
 For direct-IP play, the new host also needs a reachable multiplayer UDP port.
-During play, **Teams** in the pause menu shows team assignments and lets the
-local leader swap local screens. **Host controls teams** starts enabled;
-disabling it allows personal team choices where the mode permits them.
+During play, **Pause → Players** shows team assignments and lets the local leader swap screens. The host can open a seat, assign a bot, give a guest an unused profile, or change **Allow latecomers**. A fighter who changes teams joins the new team on their next life. Turning off **Host controls teams** lets local leaders choose teams where the mode permits it.
 
 ## Updates and troubleshooting
 

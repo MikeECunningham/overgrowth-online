@@ -504,7 +504,8 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
         if (action == "add") {
             const PlayerID created = online->AddLobbyBot(req.get("name", "").asString(), actor);
             out["created"] = created; out["submitted"] = created != LobbyAuthority::InvalidPlayer;
-        } else if (action == "admission") out["submitted"] = online->SetLobbyAutoAdmission(req.get("automatic", true).asBool(), actor);
+        } else if (action == "open") out["submitted"] = online->OpenLobbySlot(actor);
+        else if (action == "admission") out["submitted"] = online->SetLobbyAutoAdmission(req.get("automatic", true).asBool(), actor);
         else if (action == "kind") out["submitted"] = online->SetLobbySlotPlayer(req.get("slot", 0).asUInt(), req.get("player", false).asBool(), actor);
         else if (action == "swap") out["submitted"] = online->SwapLobbySlots(req.get("first", 0).asUInt(), req.get("second", 0).asUInt(), actor);
         else if (action == "validate") out["valid"] = online->ValidateLobbySlots(req["saved"]);

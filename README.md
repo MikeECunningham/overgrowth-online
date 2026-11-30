@@ -85,7 +85,7 @@ Vulkan ray tracing is available in single-viewport play on Windows and Linux. Ch
 
 Linux supports the built-in GPU denoiser and optional NVIDIA NRD for ray-traced shadows, ambient occlusion and diffuse global illumination. When installed, NRD is selected by default and appears under **Settings → Ray Tracing → Denoiser**. **NRD lighting resolution** defaults to **Auto**, which sizes these effects using the GPU's available memory budget at setup. Select **Native** or a fixed percentage to override it. The scene and interface keep their configured resolutions. [Linux NRD build instructions](COMPILING.md#optional-nvidia-real-time-denoisers-nrd)
 
-DLSS and FSR currently require a Windows build. Standalone Linux networking supports direct IP over UDP. Steam friends, lobby discovery, invites and Valve relays require a Steamworks build.
+DLSS and FSR currently require a Windows build. Standalone Linux networking accepts hostnames and IP addresses over UDP. Steam friends, lobby discovery, invites and Valve relays require a Steamworks build.
 
 ## Compared to Wolfire's multiplayer prototype
 
@@ -97,7 +97,7 @@ Wolfire's online prototype (2021) was left unfinished. Overgrowth Online started
 | Other characters | Full poses about 120 times a second, about 5 Mbit/s per player | Compact, interpolated streams; bandwidth and smoothness depend on scene size, latency and loss |
 | Guests' frame rate | About half the host's: every streamed character's morph targets were looked up per vertex, twice a frame | Close to the host's |
 | Hits | Decided on the host | Decided by the defender's own machine |
-| Joining | Steam invites, or TCP by IP | Steam friends, a server browser, direct IP |
+| Joining | Steam invites, or TCP by IP | Steam friends, a server browser, saved hosts by name or IP |
 | Weapons | Pick-ups not shared | Held, thrown, stuck in a body or left on the ground: the same on every machine, tested with guests on different pings |
 | Sounds | No footsteps from other players | Shared |
 | Game modes | Any level, without co-op or PvP rules | Story co-op, arena PvP with bots, Sandbox Levels, Freeplay and shared editing |
@@ -108,7 +108,7 @@ See [Multiplayer networking](Docs/Markdown/Multiplayer%20Networking.md) for auth
 
 ## Multiplayer lobby
 
-Open **Multiplayer** and choose **Host** or **Connect**. Hosting opens the lobby before loading a world. Guests connect by direct IP, or through the existing Steam friends and discovery features in Steamworks builds, and wait in the same lobby until the host starts.
+Open **Multiplayer** and choose **Host** or **Connect**. Hosting opens the lobby before loading a world. Guests can join by hostname or IP address and reconnect from **Saved hosts**. Each entry shows reachability, ping, player count and joining policy. Steamworks builds also support Steam friends and discovery.
 
 Choose **Survival** in the lobby, or open **Play → Survival** for a local party.
 It uses the Freeplay map list, including Sandbox Levels. Battery 1 has one wave,
@@ -179,11 +179,11 @@ local player keeps this computer's host/client status; either the host or local
 leader can close or leave the lobby. Other local players see which controller
 to use. The button used to join a controller does not also activate a menu item.
 
-**Host controls teams** defaults to on. When it is off, local leaders can assign teams to their couch players in modes that permit manual teams; the host keeps team-management authority. Mode-managed campaign/Arena teams remain governed by the selected mode unless overridden. In Arena, the host can change a fighter’s team for the current match. In cooperative campaigns, the party keeps its story faction until **Force lobby teams** is enabled. The pause menu's **Teams** page shows the roster and team controls. Local leaders can also swap local screen assignments there during a match.
+**Host controls teams** defaults to on. When it is off, local leaders can assign teams to their couch players in modes that permit manual teams; the host keeps team-management authority. Mode-managed campaign/Arena teams remain governed by the selected mode unless overridden. In Arena, the host can change a fighter’s team for the current match. In cooperative campaigns, ordinary seats share the story faction. **Force lobby teams** applies every lobby team choice. The pause menu's **Players** page shows the roster and team controls. Local leaders can also swap local screen assignments there during a match.
 
 The host's P1 starts as Turner. Other players start with their team's fur and clothing colors; the numbered team dropdowns include matching color swatches. The lobby uses the game's menu artwork and fonts, with native scrolling and controller navigation underneath.
 
-The host can choose **Add slot** in the lobby or pause menu. A new slot starts with a bot. In the lobby, switch it to a player slot to reserve an opening. The admission dropdown controls whether remote players and local controllers can create slots or must take an opening. Swapping occupants moves control to the destination unit, including its XP, upgrades and equipment.
+Choose **Open slot** in the lobby or under **Pause → Players** to reserve a seat for a human. The host can assign its team, assign a bot, or vacate a bot’s seat for a player. Joining players and additional split-screen controllers fill open seats first. **Auto add slots** allows new seats when those run out. **Allow latecomers** controls admission after the game starts, and the host can change it in either menu. The host can assign an unused profile to a guest. Changing a fighter’s team in **Players** ends their current life and moves them on their next spawn. Swapping occupants in the lobby moves control to the destination unit, including its XP, upgrades and equipment.
 
 **Settings → Profiles** manages named players, their outfit for each race and their preferred weapon appearances. **Use for solo Play** assigns the chosen profile when starting a private game. In a lobby, each local leader can choose a host-local profile for each couch player, create one, or keep that seat as a temporary guest. L2/R2 change cosmetic categories and L1/R1 cycle available appearances. Lobby rows use team colors, with a darker shade for bots.
 

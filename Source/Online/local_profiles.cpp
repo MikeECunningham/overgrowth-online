@@ -572,7 +572,7 @@ JsonValue PublicState() {
     // data, inactive subprofiles and the rest of the archive stay on this host.
     const auto layer = ActiveLayer();
     JsonValue state;
-    if (Net()->LobbyWaiting()) state["names"] = Names();
+    bool needs_names = Net()->LobbyWaiting();
     state["meta"] = Meta(layer);
     const bool upgrades = Net()->LobbyWaiting() && GetModSetting(progression, "upgrade_progression") != 0;
     state["players"] = JsonValue(Json::objectValue);
@@ -580,6 +580,7 @@ JsonValue PublicState() {
         if (!Net()->online_session->player_states.count(entry.first)) continue;
         const auto& seat = entry.second;
         const auto name = NameById(seat.profile);
+        if (name.empty()) needs_names = true;
         const auto& record = name.empty() ? seat.temporary : Records()[name];
         const auto& data = LayerAt(record, layer);
         auto& row = state["players"][std::to_string(entry.first)];
@@ -592,6 +593,7 @@ JsonValue PublicState() {
             row.removeMember("tokens");
         }
     }
+    if (needs_names) state["names"] = Names();
     Receive(state);
     return state;
 }
@@ -614,6 +616,19 @@ bool CanEdit(uint32_t id, uint32_t actor) {
            !owner->second.is_bot && owner->second.connected &&
            (target->second.peer_id == owner->second.peer_id && (net->IsLobbyLeader(actor) || net->IsLobbyHost(actor)));
 }
+bool CanAssignGuest(uint32_t id, uint32_t actor) {
+    Online* net = Net();
+    if (!net->IsActive() || !net->online_session || net->LobbyMigrationBusy()) return false;
+    const auto& players = net->online_session->player_states;
+    auto seat = players.find(id), leader = players.find(actor);
+    if (seat == players.end() || seat->second.is_bot || !seat->second.connected || leader == players.end()) return false;
+    if (!net->IsLobbyHost(actor) && !(net->IsLobbyLeader(actor) && leader->second.peer_id == seat->second.peer_id)) return false;
+    if (net->IsHosting()) {
+        auto found = seats.find(id);
+        return found != seats.end() && found->second.profile.empty();
+    }
+    return static_cast<const JsonValue&>(remote)["players"][std::to_string(id)].get("guest", false).asBool();
+}
 std::string LobbyView(uint32_t id, uint32_t actor) {
     const JsonValue& data = remote;
     JsonValue out = data["players"][std::to_string(id)];
@@ -625,11 +640,13 @@ std::string LobbyView(uint32_t id, uint32_t actor) {
     out["names"] = data["names"];
     out["categories"] = Categories();
     out["can_edit"] = CanEdit(id, actor);
+    out["can_assign"] = CanAssignGuest(id, actor);
     return Encode(out);
 }
 bool Change(uint32_t id, const std::string& action, const std::string& key, const std::string& value) {
-    if (!Net()->IsHosting() || !Net()->LobbyWaiting()) return false;
+    if (!Net()->IsHosting()) return false;
     auto& seat = seats[id];
+    if (!Net()->LobbyWaiting() && (action != "select" || value.empty() || !seat.profile.empty())) return false;
     if (action == "select" || action == "create") {
         if (action == "select" && value.empty() && seat.profile.empty()) return true;
         if (!value.empty()) {

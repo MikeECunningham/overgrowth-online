@@ -173,7 +173,7 @@ def tutorial_bots_nan(ctx, local_only=False, reflections=True, inject_bad_decal=
     wait(lambda: status()["paused"], "host pauses the shared world")
     for _ in range(2):
         host.bridge.call("exec", target="player_menu", local_player=0,
-                         code='imGUI.receiveMessage(IMMessage("add_lobby_bot"));')
+                         code='LobbyAddBot();')
         sample("paused bot creation", 1)
     wait(lambda: len(status()["online"]["players"]) == 9, "eight friendly bots")
     if manual_pause:

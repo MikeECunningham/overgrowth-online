@@ -42,6 +42,7 @@ typedef uint8_t NetConnectionID;
 typedef uint8_t NetListenSocketID;
 
 class Online;
+namespace Json { class Value; }
 
 class NetworkingMessage {
    private:
@@ -89,17 +90,31 @@ class BasicNetFramework {
     map<NetListenSocketID, TCPsocket> listen_socket_map;
     map<TCPsocket, NetListenSocketID> listen_socket_map_reverse;
 
+    std::map<NetConnectionID, Uint32> greetings;
+    struct Probe {
+        uintptr_t socket;
+        Uint32 started;
+        int ping = -1;
+        std::vector<char> data;
+    };
+    std::map<unsigned, Probe> probes;
+    unsigned next_probe = 0;
     NetConnectionID GetFreeConnectionID();
     NetListenSocketID GetFreeListenSocketID();
 
    public:
     BasicNetFramework(Online* online_callback);
 
+    static uint16_t DefaultPort();
+    unsigned BeginHostProbe(const std::string& address);
+    int PollHostProbe(unsigned probe, Json::Value& status);
+    void CloseHostProbe(unsigned probe);
     void Initialize();
     void Dispose();
     void Update();
 
     bool HasFriendInviteOverlay() const;
+    bool ConnectP2P(uint64_t, NetConnectionID*) { return false; }
 
     bool ConnectByIPAddress(const string& address, NetConnectionID* id);
 

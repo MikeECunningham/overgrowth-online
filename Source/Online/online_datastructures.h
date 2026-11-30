@@ -101,6 +101,11 @@ struct LobbySlot {
     std::string uid;
     std::string name;
     int team = 1;
+    bool team_reserved = false;
+    int next_team = 0;
+    // Only the requested team is durable. A different body starts a new life.
+    ObjectID switching_body = static_cast<ObjectID>(-1);
+    bool observed_down = false;
     bool is_bot = true;
     BotDifficulty bot_difficulty = BotDifficulty::Lobby;
 };

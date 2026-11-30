@@ -33,11 +33,13 @@ def session_slots(ctx):
         return response
 
     def add(player=False):
-        id = action("add")["created"]
-        assert slots()[id]["kind"] == "bot", "new slots must start as bots"
-        if player:
-            action("kind", slot=id, player=True)
-            assert id not in ids() and slots()[id]["kind"] == "player"
+        before = set(slots())
+        action("open")
+        id, = set(slots()) - before
+        assert id not in ids() and slots()[id]["kind"] == "player"
+        if not player:
+            action("kind", slot=id, player=False)
+            assert id in ids() and slots()[id]["kind"] == "bot"
         return id
 
     def press_pad(peer, pad, expected=None):
@@ -114,13 +116,18 @@ def session_slots(ctx):
         for p in _rows(peer):
             if p["peer_id"] == (255 if peer is host else next(r["peer_id"] for r in _rows(host) if r["id"] == bot)):
                 assert peer.bridge.call("progression", actor=p["id"], action="ready")["submitted"]
-    _code(host, 'LobbyEndGame();')
+    # Returning to a new-game lobby deliberately clears the run. Load its save
+    # to edit and swap units that actually own the earned upgrades.
+    assert menu_probe(host, "SessionSave(1)", "level") == "true"
+    wait(lambda: menu_probe(host, "SessionSaveExists(1)", "level") == "true", "upgraded run saved")
+    assert menu_probe(host, "SessionLoad(1)", "level") == "true"
     wait(lambda: all(p.bridge.status()["online"]["lobby_waiting"] and not p.bridge.status()["level_loaded"] for p in (host, guest)),
          "return to slot lobby")
 
     def rank(slot, peer=host):
         return next(p["bone_health"] for p in peer.bridge.call("progression", actor=slot)["ledger"]["players"] if p["id"] == slot)
 
+    wait(lambda: menu_probe(host, "LobbyGetSaveSlot()") == "1", "saved roster restored")
     assert rank(couch) == 1
     before = {id: (slot["uid"], slot["order"], slot["team"]) for id, slot in slots().items()}
     action("swap", first=original_host, second=couch)

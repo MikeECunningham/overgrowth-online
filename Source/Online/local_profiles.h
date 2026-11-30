@@ -23,6 +23,7 @@ std::string GetData(const std::string& name, const std::string& mod, const std::
 bool SetData(const std::string& name, const std::string& mod, const std::string& sub, const std::string& json);
 std::string LobbyView(uint32_t seat, uint32_t actor);
 bool CanEdit(uint32_t seat, uint32_t actor);
+bool CanAssignGuest(uint32_t seat, uint32_t actor);
 bool Change(uint32_t seat, const std::string& action, const std::string& key, const std::string& value);
 void ResetLobby();
 void SyncRoster();

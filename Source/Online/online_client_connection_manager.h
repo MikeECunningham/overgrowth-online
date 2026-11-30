@@ -47,7 +47,7 @@ class ClientConnectionManager {
 
     void Update();
     void RemoveConnection(const PeerID peer_id);
-    void AddConnection(const PeerID peer_id, const NetConnectionID net_connection_id);
+    void AddConnection(const PeerID peer_id, const NetConnectionID net_connection_id, bool greeted);
     void ResetConnections();
     void ParkConnectionsInLobby();
 
