@@ -135,7 +135,7 @@ template<> template<> void xp_test::test<5>() {
 }
 template<> template<> void xp_test::test<6>() {
     using namespace FriendlyProgression;
-    for (const RankGains curve : {kDurabilityGain, kDamageGain, kSpeedGain, kStealthGain, kLuckGain}) {
+    for (const RankGains curve : {kDurabilityGain, kDamageGain, kSpeedGain, kThrowDistanceGain, kThrowSpeedGain, kStealthGain, kLuckGain}) {
         ensure_equals("untrained stat", curve.Total(0), 0.);
         ensure("first rank gives the largest advertised gain", std::abs(curve.Next(0) - curve.first) < 1e-12);
         for (int owned = 0; owned < kMaxRank * 2; ++owned) {

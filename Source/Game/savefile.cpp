@@ -360,6 +360,7 @@ bool SaveFile::WriteToFile(const std::string &filepath) {
 }
 
 bool SaveFile::WriteInPlace() {
+    if (filepath_.empty()) return false;
     LOGI << "Saving data file to: " << filepath_ << std::endl;
     std::string temp_path = GetTemporaryPath(filepath_);
     if (!WriteToFile(temp_path)) {

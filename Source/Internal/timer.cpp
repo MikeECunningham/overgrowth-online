@@ -35,6 +35,7 @@
 
 #include <SDL.h>
 
+#include <cmath>
 #include <ctime>
 #include <cstdlib>
 
@@ -102,18 +103,25 @@ void Timer::SetStepFrequency(int sims) {
     simulations_per_second = sims;
     uint32_t tick = SDL_TS_GetTicks();
     last_tick = tick;
+    substep_millis = 0.0;
+    timestep_error = 0.0f;
     timestep = 1 / ((float)simulations_per_second);
     srand(tick);
 }
 
 // Get number of timeSteps to use this display frame
-int Timer::GetStepsNeeded() {
-    uint32_t tick = SDL_TS_GetTicks();
-    int num;
-    num = ((int)((tick - last_tick) * simulations_per_second * time_scale) / 1000);
-    last_tick += (int)((num * 1000) / (simulations_per_second * time_scale));
-    timestep_error = (tick - last_tick) / 1000.0f * simulations_per_second * time_scale;
-    return num;
+int Timer::GetStepsNeeded(uint32_t tick) {
+    const uint32_t elapsed_ms = tick - last_tick;  // SDL tick rollover is unsigned.
+    last_tick = tick;
+    if (!(time_scale > 0.0f) || !std::isfinite(time_scale)) return 0;
+
+    // Gameplay's clock can go unsampled for hours in the lobby. Consume the
+    // entire interval, retaining only the fractional step used for rendering.
+    const double scaled_ms = substep_millis + double(elapsed_ms) * simulations_per_second * time_scale;
+    substep_millis = std::fmod(scaled_ms, 1000.0);
+    timestep_error = static_cast<float>(substep_millis / 1000.0);
+    constexpr int max_steps_per_frame = 4;
+    return static_cast<int>(std::min(scaled_ms / 1000.0, double(max_steps_per_frame)));
 }
 
 // We have rendered another frame, so gather fps data

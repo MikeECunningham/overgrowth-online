@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<DecalObject>
+    <ColorMap>Data/Textures/diffuse.tga</ColorMap>
+    <NormalMap>Data/Textures/diffusebump.tga</NormalMap>
+    <ShaderName>decal</ShaderName>
+    <SpecialType>15</SpecialType>
+</DecalObject>

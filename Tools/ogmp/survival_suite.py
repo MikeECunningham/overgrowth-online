@@ -102,6 +102,8 @@ def survival_waves(ctx):
             assert _probe(peer, f'IsNeutralWaveEnemy(ReadCharacterID({enemy["id"]}),{viewer_team})',
                           "level", "level_specific") == str(neutral).lower()
     assert state()["wave_count"] == 1
+    assert _probe(host, "WaveBudget(1,1,1)==1 && WaveBudget(2,1,1)==1 && WaveBudget(2,2,1)==2"
+                        " && WaveBudget(4,1,1,1)-WaveBudget(4,1,1,3)==2", "level","level_specific") == "true"
     # Exercise the actual director, including exact spending at the actor cap,
     # equally matched teams and budget growth within every battery.
     script('array<int> batteries={1,2,3,4,8,16,40,80,150}; int errors=0; '
@@ -124,7 +126,7 @@ def survival_waves(ctx):
            'if(plan!=(rank<<16) || Online_EnemyUpgradeCost(plan)!=(rank==3?9:rank==2?5:rank))++errors;}'
            'level.SendMessage("armament_cost "+errors);')
     assert host.bridge.call("level_messages", prefix="armament_cost ")["messages"] == ["armament_cost 0"]
-    script('for(int rank=2;rank<=3;++rank){bool found=false; int credits=rank==2?2:6;'
+    script('for(int rank=2;rank<=3;++rank){bool found=false; int credits=rank==2?4:8;'
            'for(int seed=0;seed<256 && !found;++seed){array<Raider@> wave=PlanWave(seed,4,1,1,1,credits,16);'
            'found=wave.length()==1 && wave[0].kind==1 && wave[0].upgrades==(rank<<16);}'
            'level.SendMessage("armament_offer "+rank+" "+found);}')
@@ -135,7 +137,7 @@ def survival_waves(ctx):
     assert sizes == {"test_draw 1"}, sizes  # Two rats cost three with the second-fighter surcharge.
     # At equal total spend the director can choose another fighter or train one.
     script('int failures=0; bool trained=false, pair=false; for(int seed=0;seed<100;++seed){'
-           'array<Raider@> a=PlanWave(seed,2,1,1,1,2,4); int spend=0;'
+           'array<Raider@> a=PlanWave(seed,2,1,1,1,3,4); int spend=0;'
            'for(uint j=0;j<a.length();++j){Raider@ r=a[j];'
            'spend+=species_cost[r.kind]+(1<<j)-1+Online_EnemyUpgradeCost(r.upgrades);'
            'if(r.weapon!=-1 || (r.upgrades & ~0xf00)!=0)++failures;}'
@@ -208,6 +210,7 @@ def survival_waves(ctx):
     # An earlier release could already have two waves alive in its first battery.
     saved["battery"] = 1
     saved["wave_count"] = 3
+    saved["wait"] = 20
     saved.pop("scores", None)
     # Advance one genuinely old wave alongside a persisted seeded wave.
     for raider in saved["waves"][0]["remaining"]:
@@ -303,8 +306,8 @@ def survival_waves(ctx):
     marker = host.bridge.call("level_messages", prefix="survival_marker")["messages"][-1]
     assert float(marker.split()[-1]) < 3, marker
 
-    # Two teammates earn a four-point opening wave in battery two. Losing the
-    # guest before its finale must still produce five points of opponents.
+    # Battery two spends one point per formation on its extra wave. Losing
+    # the guest before the finale preserves the original two-person budget.
     assert _probe(host, f"LobbySetPlayerTeam({visitor},1)", "level") == "true"
     wait(lambda: state().get("eliminated") == [2], "guest joins the host's team")
     for row in enemies():
@@ -324,8 +327,57 @@ def survival_waves(ctx):
     spend = sum((1 if r[2] == 1 else 2) + (1 << i) - 1 +
                 int(_probe(host, f"Online_EnemyUpgradeCost({r[4]})", "level"))
                 for i, r in enumerate(final_wave["remaining"]))
-    assert spend == 5 + credits, (spend, credits, final_wave)
+    assert spend == 4 + credits, (spend, credits, final_wave)
     for peer in (host, guest):
         assert not script_errors(peer), (peer.name, script_errors(peer))
     return {"passed": True, "metrics": {"teams": 2, "overlapping_waves_restored": 2,
             "other_team_despawns": 2, "enforced_break": True, "game_over_returns_to_lobby": True, "marker_only_map": ARENA_MAP}}
+
+
+def survival_team_clocks(ctx):
+    """Unequal formations keep independent deadlines across a host save/load."""
+    host = ctx.instance("team_clocks", keys={**RENDER_KEYS, "mp_port":"29284","player_invincible":"true","difficulty_scaling":"false"})
+    _code(host, 'LobbyBeginHost();LobbyAddBot();')
+    bot = next(row["id"] for row in _rows(host) if row["bot"])
+    _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);LobbySetPlayerTeam({bot},2);'
+                'LobbySetModeSetting("progression",0);LobbySetModeSetting("survival_seed",7301);LobbyStart();')
+    _ready(host,SANDBOX_MAP)
+
+    def run(code):
+        _code(host, code, "level", "level_specific")
+
+    def probe(expr):
+        return _probe(host, expr, "level", "level_specific")
+
+    def wait(expr):
+        host.bridge.wait(lambda: probe(expr) == "true", 35, what=expr)
+
+    wait("host_ready && teams.length()==2")
+    # Use the same peak-party input the director retains when teammates die.
+    # Set up before deployment and choose a seed that actually buys extra bodies.
+    run('battery=2;StartBattery(GetPlayerStates());due=the_time+60;'
+        'ScoreFor(2).peak_members=5;'
+        'for(int seed=1;seed<200;++seed){if(PlanWave(seed,2,1,5,2).length()>1){'
+        'LobbySetModeSetting("survival_seed",seed);break;}}due=the_time;')
+    wait("ScoreFor(1).launched==1 && ScoreFor(2).launched==1")
+    delay = float(probe("ScoreFor(2).delay"))
+    assert delay >= 3, delay
+    # Advance both clocks together; only the smaller team's second wave is due.
+    run('due=the_time;Fight(GetPlayerStates());')
+    wait("ScoreFor(1).launched==2 && ScoreFor(2).launched==1")
+    run("due=the_time+16;Publish();SessionSave(3);")
+    card = Path(host.writedir, "Data/SessionSaves/slot3.json")
+    host.bridge.wait(card.exists, 10, what="staggered wave save")
+    saved = json.loads(card.read_text())["session_mods"]["og-online-survival"]["data"]
+    assert {r["team"]:r["launched"] for r in saved["scores"]} == {1:2,2:1}
+    run("SessionLoad(3);")
+    host.bridge.wait(lambda:host.bridge.status()["online"]["lobby_waiting"],30,what="saved lobby")
+    _code(host, "LobbyStart();")
+    _ready(host,SANDBOX_MAP)
+    wait("host_ready && phase==fighting && ScoreFor(1).launched==2 && ScoreFor(2).launched==1")
+    assert 0 < float(probe("due-the_time")) <= 16
+    run("due=the_time;Fight(GetPlayerStates());")
+    wait("ScoreFor(2).launched==2")
+    assert probe("waves[waves.length()-1].teams.length()==2") == "true"
+    assert not script_errors(host), script_errors(host)
+    return {"passed":True,"metrics":{"team_countdown_difference_seconds":delay}}

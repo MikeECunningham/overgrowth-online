@@ -376,6 +376,18 @@ def session_saves_solo(ctx):
     solo.bridge.call("load_level", path="back_to_main_menu")
     solo.bridge.wait(lambda: not solo.bridge.status()["level_loaded"], 25, what="leave the run")
     assert menu_probe(solo, 'SessionGetModData("session-rules")') == "{}"
+    solo.bridge.call("menu", script="session_load_menu.as")
+    for slot in (2, 0):
+        thumb = Path(solo.writedir, "Data", menu_probe(solo, f'SessionSaveCard({slot},"image")'))
+        assert thumb.is_file()
+        request = f'SaveCardMessage(IMMessage("request_delete",{slot}));'
+        _code(solo, request + 'SaveCardMessage(IMMessage("cancel_save"));', "menu")
+        assert card(solo, slot).is_file() and thumb.is_file()
+        _code(solo, request + 'SaveCardMessage(IMMessage("confirm_delete"));', "menu")
+        assert not card(solo, slot).exists() and not thumb.exists()
+        assert menu_probe(solo, f"!SessionSaveExists({slot}) && !SessionLoad({slot})") == "true"
+    assert card(solo, 3).is_file(), "deletion affected a neighboring card"
+
     assert not script_errors(solo), script_errors(solo)
     return {
         "passed": True,
@@ -387,3 +399,101 @@ def session_saves_solo(ctx):
         },
         "notes": [],
     }
+
+
+def deathmatch_save(ctx):
+    """Restore a live second round with different kill, death, point and win totals."""
+    from .mode_settings_suite import SANDBOX_MAP, _code as execute, _probe as probe
+
+    host = ctx.instance("dm_save_host", keys={**RENDER_KEYS, "mp_port": "29784"})
+    guest = ctx.instance("dm_save_guest", keys={**RENDER_KEYS, "mp_port": "29785"})
+    peers = (host, guest)
+
+    def wait(check, label):
+        return host.bridge.wait(check, 40, step=.15, what=label)
+
+    def score(peer):
+        return peer.bridge.status()["match_score"]
+
+    def seats(peer):
+        return sorted(peer.bridge.status()["online"]["players"], key=lambda p: not p["host"])
+
+    def defeat(victim, kills):
+        fighters = seats(victim)
+        index = int(victim == guest)
+        attacker, victim_id = fighters[1 - index], fighters[index]["avatar_id"]
+        wait(lambda: probe(victim, "knocked_out", victim_id) == "0", "local owner respawned")
+        execute(victim, f'invincible=false;ko_shield=0;TakeBloodDamage(10,{attacker["avatar_id"]});', victim_id)
+        def credited(peer):
+            return any(r[0] == attacker["id"] and r[1] == kills for r in score(peer).get("rows", []))
+        wait(lambda: all(credited(peer) for peer in peers), "both scoreboards recorded the kill")
+
+    execute(host, "LobbyBeginHost();")
+    guest.bridge.call("connect", ip="127.0.0.1:29784")
+    wait(lambda: len(seats(host)) == 2, "second player connected")
+    execute(host, f'LobbySetSelection("deathmatch","","{SANDBOX_MAP}",false);'
+            'LobbySetModeSetting("og-online-deathmatch.rounds",1);'
+            'LobbySetModeSetting("og-online-deathmatch.lives",2);'
+            'LobbySetModeSetting("progression",0); LobbyStart();')
+    for peer in peers:
+        _ready(peer, SANDBOX_MAP)
+    wait(lambda: all(score(p).get("live") for p in peers), "first round lives deployed")
+    defeat(host, 1)
+    defeat(host, 2)
+    wait(lambda: all(score(p).get("round") == 2 and score(p).get("live") for p in peers), "second round deployed")
+    defeat(guest, 1)
+    hero, rival = [r["id"] for r in seats(host)]
+
+    def second_round_restored(peer):
+        data = score(peer)
+        rows = {r[0]: r[1:4] for r in data.get("rows", [])}
+        return (data.get("round") == 2 and data.get("live") and not data.get("winner")
+                and rows == {hero: [1, 2, 0], rival: [2, 1, 0]}
+                and dict(data.get("teams", [])).get(1) == 1 and dict(data.get("wins", [])).get(2) == 1)
+    wait(lambda: all(second_round_restored(p) for p in peers), "different scores before save")
+    card = Path(host.writedir, "Data/SessionSaves/slot1.json")
+    assert probe(host, "SessionSave(1)", "level") == "true"
+    wait(card.is_file, "Deathmatch save committed")
+    game = json.loads(card.read_text())
+    assert game["world"]["match_score"]["round"] == 2 and game["mode_name"] == "Team deathmatch"
+    assert game["world"]["actors"][f"seat{rival}"]["ko"] != 0, "remote owner already reported defeat"
+    snapshot = game["world"]["match_score"]
+    assert {tuple(v[:3]) for v in snapshot["players"].values()} == {(2, 1, 0), (1, 2, 0)}
+    # Invalid data must be rejected before disturbing the active match or its valid card.
+    bad_slot = card.with_name("slot2.json")
+    for corrupt in (None, {**snapshot, "round": 8}, {**snapshot, "teams": [[1, -4, 0, 0]]},
+                    {**snapshot, "teams": [[4097, 0, 0, 0]]}, {**snapshot, "teams": [[1, 0, 0, 0]] * 2},
+                    {**snapshot, "players": {"unknown-seat": [0] * 8}},
+                    {**snapshot, "players": {next(iter(snapshot["players"])): [1]}},
+                    {**snapshot, "winner": "", "final": True}):
+        bad_slot.write_text(json.dumps({**game, "world": {**game["world"], "match_score": corrupt}}))
+        assert probe(host, "SessionLoad(2)", "level") == "false" and second_round_restored(host)
+    defeat(guest, 2)
+    wait(lambda: all(score(p).get("winner") == "Team 1" for p in peers), "original timeline advanced")
+    assert probe(host, "SessionLoad(1)", "level") == "true"
+    wait(lambda: all(not p.bridge.status()["level_loaded"] and p.bridge.status()["online"]["lobby_waiting"] for p in peers), "restored lobby")
+    wait(lambda: all(probe(p, "LobbyGetSaveSlot()") == "1" for p in peers), "save selected on both peers")
+    assert probe(host, "StartSelectedLobbyMap()") == "true"
+    for peer in peers:
+        _ready(peer, SANDBOX_MAP)
+    wait(lambda: all(second_round_restored(p) for p in peers), "saved team and seat scores on both peers")
+    defeat(guest, 2)
+    wait(lambda: all(score(p).get("winner") == "Team 1" for p in peers), "remaining death budget enforced")
+    assert all(dict(score(p)["wins"]) == {1: 1, 2: 1} for p in peers)
+    # Older cards can still open even though they never stored a scoreboard.
+    old_world = {key: value for key, value in game["world"].items() if key != "match_score"}
+    bad_slot.write_text(json.dumps({**game, "world": old_world}))
+    assert probe(host, "SessionLoad(2)", "level") == "true"
+    wait(lambda: not host.bridge.status()["level_loaded"] and host.bridge.status()["online"]["lobby_waiting"],
+         "older card reopened lobby")
+    wait(lambda: probe(host, "LobbyGetSaveSlot()") == "2", "older card selected")
+    assert probe(host, "LobbyStart()") == "true"
+    for peer in peers:
+        _ready(peer, SANDBOX_MAP)
+    def fresh_score(peer):
+        snapshot = score(peer)
+        return (snapshot.get("live") and snapshot.get("round") == 1 and not snapshot.get("wins")
+                and all(r[1:4] == [0, 0, 0] for r in snapshot.get("rows", [])))
+    wait(lambda: all(fresh_score(p) for p in peers), "legacy scoreless card starts round one with fresh scores")
+    assert all(not script_errors(p) for p in peers)
+    return {"passed": True, "metrics": {"restored_round": 2, "restored_kills": [2, 1]}}

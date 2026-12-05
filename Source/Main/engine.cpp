@@ -370,11 +370,6 @@ extern TextAtlasRenderer g_text_atlas_renderer;
 
 #define THREADED 1
 
-#ifdef _DEBUG
-const int _max_steps_per_frame = 4;
-#else
-const int _max_steps_per_frame = 4;
-#endif
 
 extern const char* new_empty_level_path;
 extern Config config;
@@ -2139,8 +2134,7 @@ void Engine::Update() {
             queued_engine_state_.push_back(esa);
         }
     }
-    int num_ui_timesteps = ui_timer.GetStepsNeeded();
-    num_ui_timesteps = min(num_ui_timesteps, _max_steps_per_frame);
+    int num_ui_timesteps = ui_timer.GetStepsNeeded(SDL_TS_GetTicks());
     ui_timer.updates_since_last_frame = num_ui_timesteps;
 
     if (Input::Instance()->WasQuitRequested()) {
@@ -2267,8 +2261,7 @@ void Engine::Update() {
         } else {
             if (game_timer.HasTimedSlowMotion() && !Online::Instance()->AllowsSoloCinematics())
                 game_timer.CancelTimedSlowMotion();
-            int num_game_timesteps = game_timer.GetStepsNeeded();
-            num_game_timesteps = min(num_game_timesteps, _max_steps_per_frame);
+            int num_game_timesteps = game_timer.GetStepsNeeded(SDL_TS_GetTicks());
             game_timer.updates_since_last_frame = num_game_timesteps;
 
             for (int curr_step = 0; curr_step < num_ui_timesteps; curr_step++) {
@@ -3204,8 +3197,7 @@ void Engine::LoadScreenLoop(bool loading_in_progress) {
         SDL_Delay(16);  // Sleep for 16 ms, don't need more than 60 fps!
     }
     PROFILER_ZONE(g_profiler_ctx, "Load screen loop");
-    int num_time_steps = game_timer.GetStepsNeeded();
-    num_time_steps = min(num_time_steps, _max_steps_per_frame);
+    int num_time_steps = game_timer.GetStepsNeeded(SDL_TS_GetTicks());
     for (int curr_step = 0; curr_step < num_time_steps; curr_step++) {
         PROFILER_ZONE(g_profiler_ctx, "Load screen step");
         game_timer.game_time += game_timer.timestep;

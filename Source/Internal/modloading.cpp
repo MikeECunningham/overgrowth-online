@@ -687,6 +687,7 @@ bool ParseSession(const TiXmlElement* element, const std::string& id, const std:
     // names so two mods cannot serialize the same gameplay object twice.
     if ((session.feature == "scaling" && id != "og-online-scaling") ||
         (session.feature == "progression" && id != "og-online-progression") ||
+        (session.feature == "ctf" && id != "og-online-ctf") ||
         (session.feature == "survival" && id != "og-online-survival")) return false;
     for (const auto* row = element->FirstChildElement("OnlineAdapter"); row; row = row->NextSiblingElement("OnlineAdapter")) {
         ModInstance::OnlineAdapter adapter;
@@ -719,13 +720,13 @@ bool ParseSession(const TiXmlElement* element, const std::string& id, const std:
         if (keys.size() >= 64 || !SessionToken(setting.key, 96) || !OwnsSettingKey(id, setting.key) ||
             !keys.insert(setting.key).second || setting.label.empty() || setting.label.size() > 96 ||
             setting.description.size() > 512 ||
-            (!setting.placement.empty() && !(setting.placement == "difficulty" && id == "og-online-scaling"))) return false;
+            (!setting.placement.empty() && setting.placement != "team" && !(setting.placement == "difficulty" && id == "og-online-scaling"))) return false;
         if (!setting.modes.empty()) {
             if (setting.modes.back() == ',') return false;
             std::istringstream modes(setting.modes);
             std::string mode;
             while (std::getline(modes, mode, ','))
-                if (mode != "campaign" && mode != "arena" && mode != "sandbox" && mode != "survival" && mode != "deathmatch") return false;
+                if (mode != "campaign" && mode != "arena" && mode != "sandbox" && mode != "survival" && mode != "deathmatch" && mode != "ctf") return false;
         }
         const std::string live = SessionAttribute(row, "live");
         if (!live.empty() && live != "true" && live != "false") return false;
@@ -746,6 +747,10 @@ bool ParseSession(const TiXmlElement* element, const std::string& id, const std:
         }
         if (setting.default_value < 0 || (type == "seed" ? !setting.IsSeed() :
             setting.all_mode_choices < 2 || static_cast<size_t>(setting.default_value) >= setting.all_mode_choices)) return false;
+        if (row->Attribute("even_default") && (setting.placement != "team" ||
+            row->QueryIntAttribute("even_default", &setting.even_team_default) != TIXML_SUCCESS ||
+            setting.even_team_default < 0 || size_t(setting.even_team_default) >= setting.all_mode_choices)) return false;
+        if (setting.placement == "team" && setting.IsSeed()) return false;
         session.lobby_settings.push_back(std::move(setting));
     }
     for (const auto& setting : session.lobby_settings)

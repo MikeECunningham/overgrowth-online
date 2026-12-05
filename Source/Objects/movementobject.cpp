@@ -1634,6 +1634,11 @@ void MovementObject::RemapReferences(std::map<int, int> id_map) {
     do_connection_finalization_remap = true;
 }
 
+vec3 MovementObject::GetViewFacing() {
+    Camera* view = (controlled || is_player) && camera_id >= 0 ? ActiveCameras::GetCamera(camera_id) : nullptr;
+    return view ? view->GetFacing() : GetFacing();
+}
+
 vec3 MovementObject::GetFacing() {
     return rigged_object_->anim_client.GetRotationMatrix() * vec3(0.0f, 0.0f, 1.0f);
 }
@@ -2122,6 +2127,8 @@ void DefineMovementObjectTypePublic(ASContext* as_context) {
     as_context->RegisterObjectMethod("MovementObject", "void ReceiveScriptMessage(const string &in)", asMETHOD(Object, ReceiveScriptMessage), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void QueueScriptMessage(const string &in)", asMETHOD(Object, QueueScriptMessage), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "int GetID()", asMETHOD(MovementObject, GetID), asCALL_THISCALL);
+    as_context->RegisterObjectMethod("MovementObject", "vec3 GetViewFacing()", asMETHOD(MovementObject, GetViewFacing), asCALL_THISCALL);
+    as_context->RegisterObjectMethod("MovementObject", "vec3 GetFacing()", asMETHOD(MovementObject, GetFacing), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void SetRotationFromFacing(vec3 facing)", asMETHOD(MovementObject, SetRotationFromFacing), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void FixDiscontinuity()", asFUNCTION(FixDiscontinuity), asCALL_CDECL_OBJFIRST);
     as_context->RegisterObjectMethod("MovementObject", "string GetCurrentControlScript()", asFUNCTION(ASGetCurrentControlScript), asCALL_CDECL_OBJFIRST);
@@ -4535,7 +4542,6 @@ bool MovementObject::Initialize() {
     as_context->RegisterObjectMethod("MovementObject", "float GetTempHealth()", asMETHOD(MovementObject, GetTempHealth), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void Ragdoll()", asMETHOD(MovementObject, Ragdoll), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void ApplyForce(vec3 force)", asMETHOD(MovementObject, ApplyForce), asCALL_THISCALL);
-    as_context->RegisterObjectMethod("MovementObject", "vec3 GetFacing()", asMETHOD(MovementObject, GetFacing), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void UnRagdoll()", asMETHOD(MovementObject, UnRagdoll), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void SetAnimation(string anim_path)", asMETHODPR(MovementObject, SetAnimation, (std::string), void), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void SetAnimAndCharAnim(string anim_path, float transition_speed, int8 flags, string char_anim)", asMETHOD(MovementObject, SetAnimAndCharAnim), asCALL_THISCALL);

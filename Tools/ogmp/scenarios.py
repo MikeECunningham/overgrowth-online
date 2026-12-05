@@ -1316,12 +1316,13 @@ def _campaign_teams(ctx):
 SCENARIOS["campaign_teams"] = _campaign_teams
 
 
-def _bot_escort_stealth(ctx):
+def _bot_escort_stealth(ctx, pvp=False):
     from .bot_escort_suite import bot_escort_stealth
-    return bot_escort_stealth(ctx)
+    return bot_escort_stealth(ctx, pvp=pvp)
 
 
 SCENARIOS["bot_escort_stealth"] = _bot_escort_stealth
+SCENARIOS["bot_pvp_escort_stealth"] = lambda ctx: _bot_escort_stealth(ctx, pvp=True)
 
 
 def _survival_bot_defense(ctx):
@@ -1580,6 +1581,12 @@ def _session_saves(ctx):
 
 SCENARIOS["session_saves"] = _session_saves
 
+def _deathmatch_save(ctx):
+    from .session_saves_suite import deathmatch_save
+    return deathmatch_save(ctx)
+
+SCENARIOS["deathmatch_save"] = _deathmatch_save
+
 def _versus_inventory(ctx):
     from .session_saves_suite import versus_inventory
     return versus_inventory(ctx)
@@ -1659,6 +1666,14 @@ def _survival_waves(ctx):
 
 
 SCENARIOS["survival_waves"] = _survival_waves
+
+
+def _survival_team_clocks(ctx):
+    from .survival_suite import survival_team_clocks
+    return survival_team_clocks(ctx)
+
+
+SCENARIOS["survival_team_clocks"] = _survival_team_clocks
 
 
 def _survival_recall(ctx):
@@ -1789,9 +1804,97 @@ def _deathmatch(ctx):
 SCENARIOS["deathmatch"] = _deathmatch
 
 
+def _deathmatch_rounds(ctx):
+    from .deathmatch_suite import deathmatch_rounds
+    return deathmatch_rounds(ctx)
+
+
+SCENARIOS["deathmatch_rounds"] = _deathmatch_rounds
+
+
 def _saved_hosts(ctx):
     from .saved_hosts_suite import saved_hosts
     return saved_hosts(ctx)
 
 
 SCENARIOS["saved_hosts"] = _saved_hosts
+
+
+def _competitive_progression(ctx):
+    from .competitive_progression_suite import competitive_progression
+    return competitive_progression(ctx)
+
+
+SCENARIOS["competitive_progression"] = _competitive_progression
+
+
+def _capture_the_flag(ctx):
+    from .ctf_suite import ctf
+    return ctf(ctx)
+
+
+SCENARIOS["ctf"] = _capture_the_flag
+
+
+def _ctf_perimeter(ctx):
+    from .ctf_suite import ctf_perimeter
+    return ctf_perimeter(ctx)
+
+
+SCENARIOS["ctf_perimeter"] = _ctf_perimeter
+
+
+def _ctf_spires(ctx):
+    from .ctf_suite import ctf_spires
+    return ctf_spires(ctx)
+
+
+SCENARIOS["ctf_spires"] = _ctf_spires
+
+
+def _competitive_scaling(ctx):
+    from .competitive_progression_suite import competitive_scaling
+    return competitive_scaling(ctx)
+
+
+SCENARIOS["competitive_scaling"] = _competitive_scaling
+
+
+def _ctf_build(ctx):
+    from .ctf_suite import ctf_build
+    return ctf_build(ctx)
+
+
+SCENARIOS["ctf_build"] = _ctf_build
+
+
+def _competitive_throw_sync(ctx):
+    from .competitive_progression_suite import competitive_throw_sync
+    return competitive_throw_sync(ctx)
+
+
+SCENARIOS["competitive_throw_sync"] = _competitive_throw_sync
+
+
+def _ctf_intermissions(ctx):
+    from .ctf_suite import ctf_intermissions
+    return ctf_intermissions(ctx)
+
+
+SCENARIOS["ctf_intermissions"] = _ctf_intermissions
+
+
+def _ctf_director(ctx):
+    from .ctf_director_suite import ctf_director
+    return ctf_director(ctx)
+
+
+SCENARIOS["ctf_director"] = _ctf_director
+
+
+def _lobby_bot_ai_styles(ctx):
+    from .bot_ai_style_suite import lobby_bot_ai_styles
+    return lobby_bot_ai_styles(ctx)
+
+
+SCENARIOS["lobby_bot_ai_styles"] = _lobby_bot_ai_styles

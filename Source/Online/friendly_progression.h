@@ -10,11 +10,16 @@ class MovementObject;
 namespace FriendlyProgression {
 struct StatRanks {
     int bone_health = 0, flesh_health = 0, damage = 0, speed = 0, fall_resistance = 0;
+    int throw_distance = 0, throw_speed = 0;
     int stealth_passive = 0, stealth_active = 0, luck = 0;
+};
+struct AssignedWeapon {
+    std::string category;
+    uint32_t purchase = UINT32_MAX; // seat that contributed this copy to the equipment pool
 };
 struct Build : StatRanks {
     std::array<int, 9> armor{}; // front, back, head, forearms, shoulders, thighs
-    std::string main_weapon, offhand_weapon; // stable category IDs, empty means unequipped
+    std::array<AssignedWeapon, 4> weapons; // left/right hand, then left/right belt
     int ai = 0;                // Casual through Nightmare
     bool recruited = false, trained = false;
     uint32_t owner = UINT32_MAX;
@@ -35,6 +40,11 @@ bool CanSetHandicap(uint32_t actor, uint32_t player);
 bool SetHandicap(uint32_t actor, uint32_t player, bool enabled);
 void Checkpoint(int checkpoint = 0, int source = -1);
 void ArenaWin(const std::vector<int>& winners, bool match, const std::vector<int>* participants = nullptr);
+void CompetitiveDeath(uint32_t player);
+void CompetitiveRespawn(int avatar);
+void CompetitiveRound(const std::vector<int>& winners, bool final, const std::vector<int>& match_winners);
+void BeginCompetitiveRoundShop();
+bool CompetitiveIntermissionOpen();
 void SurvivalClear(int battery, int wave, const std::vector<int>& winners);
 void CloseSurvivalUpgrades();
 void ResetAttempt();

@@ -26,6 +26,7 @@ int small_panel = 1;
 string preview_path;
 TextureAssetRef preview_texture;
 bool focus_lobby_form = true;
+bool expand_team_list = false;
 int lobby_leader_input = -1;
 string lobby_visible_hint;
 
@@ -454,6 +455,16 @@ void DrawPlayersForm(const vec2 &in position, const vec2 &in size, float scale) 
             ImGui_PopItemWidth();
             ImGui_EndDisabled();
             LobbyHint("Lobby follows the base difficulty. Mode uses the mode's starting AI (Casual in Survival). Shop training can raise either.");
+            ImGui_TextColored(kLobbyDim, "Bot AI style");
+            ImGui_SameLine();
+            array<string> styles = {"Lobby", "Mode", "PvE", "PvP"};
+            int style = player.bot_ai;
+            ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
+            ImGui_PushItemWidth(-1.0f);
+            if(MPCombo("##bot_ai", style, styles)) LobbySetBotAIStyle(player.id, style);
+            ImGui_PopItemWidth();
+            ImGui_EndDisabled();
+            LobbyHint("Lobby uses the host selection. Mode always uses this game mode's AI style.");
         }
         if(profile !is null) {
             DrawLobbyCosmetics(profile, scale);
@@ -655,6 +666,13 @@ void DrawHostingForm(const vec2 &in position, const vec2 &in size, float scale, 
     ImGui_PushTextWrapPos(0.0f);
     ImGui_BeginDisabled(!can_edit);
     if(show_mode_settings) {
+        array<string> styles = {"Mode", "PvE", "PvP"};
+        int style = LobbyGetAIStyle() - 1;
+        ImGui_TextColored(kLobbyDim, "Lobby bot AI style");
+        ImGui_PushItemWidth(-1.0f);
+        if(MPCombo("##lobby_ai", style, styles)) LobbySetAIStyle(style + 1);
+        ImGui_PopItemWidth();
+        LobbyHint("PvE bots use individual guard awareness. PvP bots share sightings and coordinate nearby fights.");
         int armor_rule = GetConfigValueInt("armor_localized");
         int choice = armor_rule == 2 ? 1 : armor_rule == 1 ? 2 : 0;
         array<string> armor_rules = {"Legacy", "Weighted", "Localized"};
@@ -668,6 +686,9 @@ void DrawHostingForm(const vec2 &in position, const vec2 &in size, float scale, 
         LobbyHint("Legacy uses whole-body metal armor. Weighted adds protection by material and body region. Localized checks the point of impact.");
         ImGui_Spacing();
     }
+    bool honour = LobbyGetHonourMode();
+    if(MPCheckbox("Honour mode", honour)) LobbySetHonourMode(honour);
+    LobbyHint("Disable manual saves and autosaves for this session.");
     bool late = LobbyGetAllowLatecomers();
     if(MPCheckbox("Allow latecomers", late)) LobbySetAllowLatecomers(late);
     LobbyHint("Allow new network players and split-screen controllers to join after the game starts.");
@@ -725,6 +746,62 @@ void DrawHostingForm(const vec2 &in position, const vec2 &in size, float scale, 
     }
     ImGui_EndDisabled();
     ImGui_PopTextWrapPos();
+    LobbyEndForm();
+}
+
+void DrawHostingAndTeams(const vec2 &in position, const vec2 &in size, float scale, bool show_mode_settings, float column_height = 0.0f) {
+    array<int> teams;
+    bool competitive = LobbyGetMode() == "ctf" || LobbyGetMode() == "deathmatch";
+    bool ffa = LobbyGetMode() == "deathmatch" && LobbyGetModeSetting("og-online-deathmatch.ffa") != 0;
+    bool auto_teams = competitive && !LobbyGetForceTeams();
+    if(show_mode_settings && !ffa) {
+        if(auto_teams) { teams.insertLast(1); teams.insertLast(2); }
+        for(uint i = 0; i < lobby_players.length(); ++i) {
+            int team = lobby_players[i].team;
+            if(team > 0 && teams.find(team) < 0) teams.insertLast(team);
+        }
+    }
+    if(teams.length() == 0) {
+        DrawHostingForm(position, size, scale, show_mode_settings);
+        return;
+    }
+    teams.sortAsc();
+    array<LobbyOption>@ options = LobbyTeamOptions();
+    float gap = 6.0f * scale;
+    float teams_h = ((column_height > 0 ? column_height : size.y) - gap) * (expand_team_list ? 0.68f : 0.50f);
+    float host_h = size.y - teams_h - gap;
+    DrawHostingForm(position, vec2(size.x, host_h), scale, show_mode_settings);
+    LobbyForm("Teams", position + vec2(0, host_h + gap), vec2(size.x, teams_h), scale, false);
+    if(MPButton(expand_team_list ? "Teams  /  Compact" : "Teams  /  Expand", vec2(-1, 36.0f * scale)))
+        expand_team_list = !expand_team_list;
+    for(uint i = 0; i < teams.length(); ++i) {
+        int team = teams[i];
+        ImGui_PushID(team);
+        ImGui_PushStyleColor(ImGuiCol_Header, vec4(LobbyTeamColor(team) * 0.48f, 0.8f));
+        bool expanded = ImGui_CollapsingHeader("Team " + team, ImGuiTreeNodeFlags_DefaultOpen);
+        ImGui_PopStyleColor();
+        if(expanded) {
+            string members;
+            for(uint j = 0; j < lobby_players.length(); ++j) {
+                if(lobby_players[j].team != team || (auto_teams && !lobby_players[j].team_reserved)) continue;
+                if(members != "") members += ", ";
+                members += lobby_players[j].placeholder ? "Open slot" : lobby_players[j].name;
+            }
+            ImGui_BeginDisabled(!LobbyIsHost() || LobbyMigrationBusy());
+            for(uint j = 0; j < options.length(); ++j) {
+                const LobbyOption option = options[j];
+                int value = LobbyGetTeamSetting(option.key, team);
+                ImGui_TextColored(kLobbyDim, option.label);
+                ImGui_PushItemWidth(-1.0f);
+                if(MPCombo("##" + option.key, value, option.Choices())) LobbySetTeamSetting(option.key, team, value);
+                ImGui_PopItemWidth();
+                if(option.description != "") LobbyHint(option.description);
+            }
+            ImGui_EndDisabled();
+            ImGui_TextWrapped(members == "" && auto_teams ? "Assigned at match start" : members);
+        }
+        ImGui_PopID();
+    }
     LobbyEndForm();
 }
 
@@ -862,11 +939,12 @@ void DrawGUI() {
             right_x += settings_w + gap;
             right_w -= settings_w + gap;
         } else if(show_mode_settings) {
-            float settings_h = (body_h - gap) * 0.56f;
+            bool team_panel = LobbyGetMode() != "deathmatch" || LobbyGetModeSetting("og-online-deathmatch.ffa") == 0;
+            float settings_h = (body_h - gap) * (!team_panel ? 0.49f : (expand_team_list ? 0.16f : 0.25f));
             DrawModeSettingsForm(vec2(right_x, body_y), vec2(right_w, settings_h), scale);
             hosting_y += settings_h + gap;
         }
-        DrawHostingForm(vec2(right_x, hosting_y), vec2(right_w, body_y + body_h - hosting_y), scale, show_mode_settings);
+        DrawHostingAndTeams(vec2(right_x, hosting_y), vec2(right_w, body_y + body_h - hosting_y), scale, show_mode_settings, body_h);
     } else {
         // Keep every form comfortably wide on smaller windows; the tab row
         // switches complete forms instead of squeezing their controls together.
@@ -904,7 +982,7 @@ void DrawGUI() {
         if(small_panel == 0) { DrawModeForm(panel_position, panel_size, scale); }
         else if(small_panel == 1) { DrawPlayersForm(panel_position, panel_size, scale); }
         else if(small_panel == 2) { DrawModeSettingsForm(panel_position, panel_size, scale); }
-        else { DrawHostingForm(panel_position, panel_size, scale, show_mode_settings); }
+        else { DrawHostingAndTeams(panel_position, panel_size, scale, show_mode_settings); }
     }
     DrawNameForm(scale);
     ImGui_EndDisabled();

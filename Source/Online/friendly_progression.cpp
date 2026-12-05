@@ -82,7 +82,7 @@ struct Run {
     std::string purchase_key, purchase_label;
     unsigned completed_rounds = 0;
     std::map<int, int> checkpoints;
-    bool open = false, final = false, loop = false;
+    bool open = false, final = false, loop = false, competitive_free_only = false;
     bool round_completed = false, match_completed = false;
     int survival_battery = 0;
     std::set<std::pair<int, int>> survival_clears; // (team, wave), with (0, 0) for the final clear
@@ -121,7 +121,7 @@ struct Spawn {
 std::map<int, Spawn> spawns;
 Online* Net() { return Online::Instance(); }
 bool Arena() { return Net()->LobbyMode() == "com-wolfire-arena" || Net()->LobbyCampaign() == "com-wolfire-arena"; }
-bool PaidShop() { return Enabled() && Net()->ModeSetting("progression_shop") != 0; }
+bool PaidShop() { return Enabled() && !run.competitive_free_only && Net()->ModeSetting("progression_shop") != 0; }
 bool FreeBuffs() { return Net()->ModeSetting("progression_free_buffs") != 0; }
 bool Shared() { return Net()->ModeSetting("progression_shared") != 0; }
 
@@ -176,6 +176,14 @@ int LegacyFirstRace(bool bot, int highest, MovementObject& avatar) {
     return std::min(start < 0 ? 1 : start, std::max(0, highest - 1));
 }
 int ShopTeam(const PlayerState& seat) {
+    if (Net()->IsFreeForAll()) {
+        const auto* slot = Net()->GetLobbySlot(seat.player_id);
+        if (slot) return int(slot->order);
+    }
+    if (Net()->IsCompetitive()) {
+        const int assigned = Net()->AssignedModeTeam(seat.object_id);
+        return assigned > 0 ? assigned : seat.team;
+    }
     if (!Arena() && !Net()->IsSurvivalMode() && !Net()->LobbyForceTeams()) return 1;
     return seat.team;
 }
@@ -345,6 +353,9 @@ Json::Value PlayerStats(const PlayerState& player) {
     stats["damage"] = value("p_attack_damage_mult", 1);
     stats["bone_health"] = stats["durability"].asDouble() * DurabilityMultiplier(build.bone_health);
     stats["flesh_health"] = stats["durability"].asDouble() * DurabilityMultiplier(build.flesh_health);
+    stats["throw_distance_rank"] = build.throw_distance; stats["throw_speed_rank"] = build.throw_speed;
+    stats["throw_distance"] = value("scaling_throw_distance", 1) * ThrowDistanceMultiplier(build.throw_distance);
+    stats["throw_speed"] = value("scaling_throw_speed", 1) * ThrowSpeedMultiplier(build.throw_speed);
     stats["movement"] = value("p_speed_mult", 1) * SpeedMultiplier(build.speed);
     auto armor = Net()->WornArmorCoverage(player.object_id);
     if (run.open) for (unsigned region = 0; region < armor.size(); ++region)
@@ -372,7 +383,7 @@ Json::Value PlayerStats(const PlayerState& player) {
     return stats;
 }
 bool BankCombatXPImmediately() {
-    return (Arena() || Net()->IsSurvivalMode()) && !Net()->ModeSetting("progression_loss_damage") && !Net()->ModeSetting("progression_loss_death");
+    return (Arena() || Net()->IsSurvivalMode() || Net()->IsCompetitive()) && !Net()->ModeSetting("progression_loss_damage") && !Net()->ModeSetting("progression_loss_death");
 }
 void CommitPooledXP() {
     for (auto& entry : run.players) entry.second.wallet.Commit();
@@ -531,6 +542,57 @@ bool Sell(const PlayerState& buyer, const PlayerState& subject, const std::strin
     }
     return false;
 }
+const AssignedWeapon* FirstCategory(const Build& build, bool dagger) {
+    for (const auto& assignment : build.weapons) {
+        const auto* weapon = WeaponCategories::Find(assignment.category);
+        if (weapon && weapon->offhand == dagger) return &assignment;
+    }
+    return nullptr;
+}
+
+bool AssignmentFits(const Build& build, int slot, const WeaponCategories::Category& weapon) {
+    if (slot >= 2) return weapon.can_sheathe;
+    const auto* other = WeaponCategories::Find(build.weapons[1-slot].category);
+    return !other || (other->grip_hands == 1 && weapon.grip_hands == 1);
+}
+
+int AutomaticSocket(const PlayerState& seat, const Build& build, const WeaponCategories::Category& weapon) {
+    auto* actor = Actor(seat.object_id);
+    const WeaponInventory inventory(Engine::Instance()->GetSceneGraph(), actor);
+    const std::array<int,4> order = weapon.offhand ? std::array<int,4>{3,2,0,1} : std::array<int,4>{2,3,1,0};
+    for (bool require_empty : {true, false}) {
+        for (int slot : order) {
+            if (!build.weapons[slot].category.empty() || !AssignmentFits(build, slot, weapon)) continue;
+            if (require_empty && (inventory.slots[slot] || (slot < 2 && inventory.FreeHands() < weapon.grip_hands))) continue;
+            return slot;
+        }
+    }
+    return -1;
+}
+
+std::map<std::string, ID> AvailableWeapons(const PlayerState& seat) {
+    const auto members = Shared() ? Members(ShopTeam(seat), true) : std::vector<ID>{seat.player_id};
+    std::set<std::pair<ID, std::string>> assigned;
+    for (const auto& account : run.players)
+        for (const auto& slot : account.second.build.weapons)
+            if (!slot.category.empty()) assigned.emplace(slot.purchase, slot.category);
+    std::map<std::string, ID> available;
+    for (ID id : members)
+        for (const auto& category : run.players[id].weapons)
+            if (!assigned.count({id, category})) available.emplace(category, id);
+    return available;
+}
+
+ID AvailableCopy(const PlayerState& seat, const std::string& category) {
+    const auto available = AvailableWeapons(seat);
+    const auto found = available.find(category);
+    return found == available.end() ? invalid : found->second;
+}
+
+void AssignWeapon(ID target, int slot, const std::string& category, ID purchase = invalid) {
+    Net()->ProgressionWeaponChanged(target, slot);
+    run.players[target].build.weapons[slot] = {category, purchase};
+}
 struct WeaponRecipient {
     ID id;
     bool present, main, dagger, free_belt;
@@ -598,6 +660,8 @@ constexpr ShopStat shop_stats[] = {
     {"flesh_health", "Flesh health", kDurabilityGain, "+", "% resilience to blood loss", &StatRanks::flesh_health},
     {"damage", "Damage", kDamageGain, "+", "% attack damage", &StatRanks::damage},
     {"speed", "Movement speed", kSpeedGain, "+", "% of base movement speed", &StatRanks::speed},
+    {"throw_distance", "Throw distance", kThrowDistanceGain, "+", "% of base throwing range", &StatRanks::throw_distance},
+    {"throw_speed", "Throw speed", kThrowSpeedGain, "+", "% of base launch speed", &StatRanks::throw_speed},
     {"fall_resistance", "Fall resistance", kDamageGain, "Hard landings deal ", "% less damage", &StatRanks::fall_resistance},
     {"stealth_passive", "Passive stealth", kStealthGain, "Standing sight and hearing ranges shrink by ", "% of base range", &StatRanks::stealth_passive},
     {"stealth_active", "Active stealth", kStealthGain, "Crouched sight and hearing ranges shrink by ", "% of base range", &StatRanks::stealth_active},
@@ -752,8 +816,8 @@ std::vector<Offer> Catalog(const PlayerState& buyer, const PlayerState& target, 
         const auto& build = run.players[id].build;
         auto* character = Actor(Seat(id)->object_id);
         const WeaponInventory inventory(Engine::Instance()->GetSceneGraph(), character);
-        WeaponRecipient recipient{id, character && character->enabled_, !build.main_weapon.empty(),
-                                  !build.offhand_weapon.empty(), !inventory.slots[2] || !inventory.slots[3], inventory.FreeHands()};
+        WeaponRecipient recipient{id, character && character->enabled_, FirstCategory(build, false) != nullptr,
+                                  FirstCategory(build, true) != nullptr, !inventory.slots[2] || !inventory.slots[3], inventory.FreeHands()};
         for (auto* item : inventory.slots) {
             if (!item || item->item_ref()->GetItemType() != _weapon) continue;
             const auto* category = WeaponCategories::ForItem(item->obj_file);
@@ -925,9 +989,9 @@ bool GrantOffer(const PlayerState& buyer, const Offer& offer) {
         account.build.ai = GetBuild(offer.recipient).ai + 1;
         account.build.trained = true;
     } else if (const auto* weapon = WeaponCategories::Find(key)) {
-        Net()->ProgressionWeaponAwarded(offer.recipient, weapon->offhand);
         account.weapons.insert(weapon->id);
-        (weapon->offhand ? account.build.offhand_weapon : account.build.main_weapon) = weapon->id;
+        const int slot = AutomaticSocket(*Seat(offer.recipient), account.build, *weapon);
+        if (slot >= 0) AssignWeapon(offer.recipient, slot, weapon->id, offer.recipient);
     } else {
         const unsigned region = static_cast<unsigned>(key.back() - '0'); // key came from the catalog
         account.build.armor[region] = offer.armor_material;
@@ -1069,8 +1133,8 @@ bool ClaimReward(const PlayerState& buyer, const Offer& offer, unsigned generati
     ConsumeReward(owner, generation);
     return true;
 }
-bool HasSurvivalChoice(const PlayerState& seat) {
-    if (!seat.connected || seat.is_bot || !Net()->IsSurvivalMode() || !FreeBuffs() ||
+bool HasIntermissionChoice(const PlayerState& seat) {
+    if (!seat.connected || seat.is_bot || (!Net()->IsSurvivalMode() && !Net()->IsCompetitive()) || !FreeBuffs() ||
         (Shared() && !Net()->IsLobbyHost(seat.player_id))) return false;
     for (const auto& pending : pending_restores)
         if (pending.second.hand && (Shared() || pending.second.buyer == seat.player_id)) return true;
@@ -1148,7 +1212,7 @@ void CaptureMapUpgrades() {
     dirty = true;
 }
 bool Enabled() {
-    return Net()->IsActive() && !Net()->IsDeathmatch() && !Net()->LobbyBuild() && ModLoading::Instance().HasSessionFeature("progression") && Net()->ModeSetting("progression") != 0;
+    return Net()->IsActive() && !Net()->LobbyBuild() && ModLoading::Instance().HasSessionFeature("progression") && Net()->ModeSetting("progression") != 0;
 }
 bool HasHandicap(ID id) {
     const auto account = run.players.find(id);
@@ -1274,6 +1338,11 @@ void ForgetPlayer(ID id) {
         if (it->first == id || it->second.buyer == id) it = pending_restores.erase(it);
         else ++it;
     }
+    for (auto& entry : run.players) for (int slot = 0; slot < 4; ++slot) {
+        const auto& assignment = entry.second.build.weapons[slot];
+        if (!assignment.category.empty() && (entry.first == id || assignment.purchase == id))
+            AssignWeapon(entry.first, slot, "");
+    }
     run.players.erase(id);
     run.xp_scales.erase(id);
     stats_cache.erase(id);
@@ -1305,7 +1374,7 @@ void NewWorld() {
     run.xp_scales.clear();
     next_sample = 0;
     if (!Net()->IsHosting()) return;
-    run.open = run.final = run.loop = false;
+    run.open = run.final = run.loop = run.competitive_free_only = false;
     run.checkpoints.clear();
     run.sold_authored.clear();
     restore_sales = false;
@@ -1408,6 +1477,40 @@ void SurvivalClear(int battery, int wave, const std::vector<int>& winners) {
     }
 }
 
+static void BeginCompetitiveIntermission(bool death, const std::set<int>* participants) {
+    const bool paid = Net()->ModeSetting("progression_shop") &&
+        Net()->ModeSetting(death ? "progression_shop_death" : "progression_shop_round");
+    const bool rewards = FreeBuffs() &&
+        Net()->ModeSetting(death ? "progression_buff_death" : "progression_buff_round");
+    if (!paid && !rewards) return;
+    if (rewards) RollCheckpointRewards(participants);
+    // Simultaneous defeats can produce multiple hands in one shared window.
+    if (!run.open || paid) run.competitive_free_only = !paid;
+    if (!BeginShop()) run.competitive_free_only = false;
+}
+void CompetitiveDeath(ID player) {
+    if (!Enabled() || !Net()->IsHosting() || !Net()->IsCompetitive()) return;
+    const auto* seat = Seat(player);
+    if (!seat) return;
+    if (Net()->ModeSetting("progression_shop_death") && PaidShop())
+        ForEachSeatWallet(*seat, [](Wallet& wallet) { wallet.Commit(); });
+    const std::set<int> participants{int(seat->object_id)};
+    BeginCompetitiveIntermission(true, &participants);
+}
+void CompetitiveRespawn(int avatar) { spawns.erase(avatar); }
+void CompetitiveRound(const std::vector<int>& winners, bool final, const std::vector<int>& match_winners) {
+    if (!Enabled() || !Net()->IsHosting() || !Net()->IsCompetitive()) return;
+    run.CompleteRound();
+    CommitPooledXP();
+    PayWin(winners, false);
+    if (final) PayWin(match_winners, true);
+}
+void BeginCompetitiveRoundShop() {
+    if (Enabled() && Net()->IsHosting() && Net()->IsCompetitive())
+        BeginCompetitiveIntermission(false, nullptr);
+}
+bool CompetitiveIntermissionOpen() { return Net()->IsCompetitive() && ShopOpen(); }
+
 void CampaignComplete() {
     if (Net()->IsHosting() && !Net()->LobbyWaiting() && Net()->IsCampaignPlayMode())
         RecordProfileClear(LocalProfiles::ClearKind::CampaignLevel, "campaign_level", nullptr);
@@ -1416,9 +1519,9 @@ bool BeginShop(bool final) {
     if (!Enabled() || !Net()->IsHosting() || Net()->LobbyWaiting()) return false;
     if (run.open) return true;
     if (!Arena() && !Net()->IsSurvivalMode() && Net()->IsCampaignPlayMode()) run.CompleteRound();
-    if (!Net()->IsSurvivalMode()) Checkpoint();
+    if (!Net()->IsSurvivalMode() && !Net()->IsCompetitive()) Checkpoint();
     if (SceneGraph* graph = Engine::Instance()->GetSceneGraph()) SampleXPScales(graph);
-    if (!Net()->ModeSetting("progression_shop_heal"))
+    if (!Net()->IsCompetitive() && !Net()->ModeSetting("progression_shop_heal"))
         for (const auto& seat : Net()->GetPlayerStates()) Net()->ProgressionRestoreHealth(seat.player_id, 1.0f);
     if (PaidShop()) TrainBots();
     run.purchase_serial = 0;
@@ -1426,9 +1529,9 @@ bool BeginShop(bool final) {
     run.purchase_label.clear();
     ++run.shop_generation;
     run.open = PaidShop() || final;
-    if (!run.open && Net()->IsSurvivalMode())
+    if (!run.open && (Net()->IsSurvivalMode() || Net()->IsCompetitive()))
         for (const auto& row : Net()->online_session->player_states)
-            if (HasSurvivalChoice(row.second)) { run.open = true; break; }
+            if (HasIntermissionChoice(row.second)) { run.open = true; break; }
     run.final = final;
     run.loop = false;
     run.ready.clear();
@@ -1452,12 +1555,13 @@ bool BeginShop(bool final) {
     return true;
 }
 static void FinishShop() {
-    if (Net()->IsSurvivalMode()) {
+    if (Net()->IsSurvivalMode() || Net()->IsCompetitive()) {
         for (auto& account : run.players) account.second.reward_hands.clear();
     }
     run.open = false;
     run.deadline_ms = 0;
-    spawns.clear(); // Arena reuses the same object IDs for the next match.
+    run.competitive_free_only = false;
+    if (!Net()->IsCompetitive()) spawns.clear(); // Arena reuses the same object IDs for the next match.
     ++run.attempt;
     Publish();
 }
@@ -1484,7 +1588,7 @@ void Update() {
             const auto& seat = row.second;
             if (seat.is_bot || !seat.connected || (Shared() && !Net()->IsLobbyHost(row.first))) continue;
             if (!Shared() && Net()->IsSurvivalMode() && !Alive(seat)) continue;
-            if (HasSurvivalChoice(seat) || (!run.ready.count(row.first) && (paid || (run.final && Net()->IsLobbyHost(row.first))))) waiting = true;
+            if (HasIntermissionChoice(seat) || (!run.ready.count(row.first) && (paid || (run.final && Net()->IsLobbyHost(row.first))))) waiting = true;
         }
         if (!waiting || expired) FinishShop();
     } else if (now >= next_sample && Net()->host_started_level && Engine::Instance()->IsLevelLoaded()) {
@@ -1572,19 +1676,29 @@ static void EquipmentView(Json::Value& v, const PlayerState* subject, bool edita
     if (equipped >= 0) v["equipped_race"] = races[equipped].species;
     for (const auto& weapon : WeaponCategories::Catalog())
         v["owned_" + weapon.id] = account.weapons.count(weapon.id) != 0;
-    v["main_category"] = account.build.main_weapon;
-    v["offhand_category"] = account.build.offhand_weapon;
-    v["dagger_variant"] = std::max(0, WeaponCategories::ToLegacy(account.build.offhand_weapon));
-    v["big_weapon"] = std::max(0, WeaponCategories::ToLegacy(account.build.main_weapon));
-    v["dagger"] = !account.build.offhand_weapon.empty();
+    const auto* main = FirstCategory(account.build, false);
+    const auto* off = FirstCategory(account.build, true);
+    v["main_category"] = main ? main->category : "";
+    v["offhand_category"] = off ? off->category : "";
+    v["dagger_variant"] = off ? std::max(0, WeaponCategories::ToLegacy(off->category)) : 0;
+    v["big_weapon"] = main ? std::max(0, WeaponCategories::ToLegacy(main->category)) : 0;
+    v["dagger"] = off != nullptr;
     v["can_equip"] = editable;
     static const char* const slots[] = {"Left hand", "Right hand", "Left belt", "Right belt"};
     const WeaponInventory inventory(Engine::Instance()->GetSceneGraph(), Actor(subject->object_id));
     v["inventory"] = Json::Value(Json::arrayValue);
+    const auto available = editable ? AvailableWeapons(*subject) : std::map<std::string, ID>{};
     for (int slot = 0; slot < 4; ++slot) {
         const auto held = Carried(*subject, inventory, slot);
         Json::Value row;
         row["slot"] = slots[slot];
+        row["assigned"] = account.build.weapons[slot].category;
+        row["choices"] = Json::Value(Json::arrayValue);
+        for (const auto& entry : available) {
+            const auto* category = WeaponCategories::Find(entry.first);
+            if (category && category->id != account.build.weapons[slot].category && AssignmentFits(account.build, slot, *category))
+                row["choices"].append(category->id);
+        }
         row["item"] = held.item ? static_cast<int>(Net()->GetOriginalID(held.item->GetID())) : -1;
         if (held.catalog) {
             row["label"] = held.skin->label;
@@ -1784,32 +1898,58 @@ bool ReceiveAction(ID actor, const Json::Value& m) {
         while (tier >= 0 && tier <= highest && key != races[tier].species) ++tier;
         if (tier < 0 || tier > highest) return false;
         account.equipped_race = tier == highest ? -1 : tier;
-    } else if (action == "equip" && (target == actor || ((subject->is_bot || Shared()) && may_buy))) {
-        auto& acc = run.players[target];
-        if (key == "none") acc.build.main_weapon.clear();
+    } else if (action == "equip_slot" && (target == actor || ((subject->is_bot || Shared()) && may_buy))) {
+        if (key.size() < 3 || key[0] < '0' || key[0] > '3' || key[1] != ':') return false;
+        const int slot = key[0] - '0';
+        const std::string category = key.substr(2);
+        auto& build = run.players[target].build;
+        if (category == "none") AssignWeapon(target, slot, "");
         else {
-            const auto* weapon = WeaponCategories::Find(key);
-            if (!weapon) return false;
-            if (!acc.weapons.count(key)) {
-                if (!Shared()) return false;
-                Account* donor = nullptr;
-                for (ID id : Members(ShopTeam(*subject),true)) {
-                    auto& other = run.players[id];
-                    if (!other.weapons.count(key)) continue;
-                    donor = &other;
-                    if (other.build.main_weapon != key && other.build.offhand_weapon != key) break;
+            const auto* weapon = WeaponCategories::Find(category);
+            if (!weapon || !AssignmentFits(build, slot, *weapon)) return false;
+            if (build.weapons[slot].category == category) return true;
+            const ID copy = AvailableCopy(*subject, category);
+            if (copy == invalid) return false;
+            AssignWeapon(target, slot, category, copy);
+        }
+    } else if (action == "equip" && (target == actor || ((subject->is_bot || Shared()) && may_buy))) {
+        // Older callers select one main weapon and toggle one dagger. Collapse
+        // that group only; the socket API can assign several categories at once.
+        const auto& build = run.players[target].build;
+        const auto* weapon = WeaponCategories::Find(key);
+        if (!weapon && key != "none") return false;
+        const bool offhand = weapon && weapon->offhand;
+        Build remaining = build;
+        std::vector<int> group;
+        int previous = -1;
+        for (int i = 0; i < 4; ++i) {
+            const auto& slot = build.weapons[i];
+            auto* selected = WeaponCategories::Find(slot.category);
+            if (!selected || selected->offhand != offhand) continue;
+            if (slot.category == key) previous = i;
+            remaining.weapons[i] = {};
+            group.push_back(i);
+        }
+        if (!weapon || (offhand && previous >= 0)) {
+            for (int i : group) AssignWeapon(target, i, "");
+        } else {
+            const int slot = previous >= 0 ? previous : AutomaticSocket(*subject, remaining, *weapon);
+            if (slot < 0) return false;
+            ID copy = previous >= 0 ? build.weapons[previous].purchase : AvailableCopy(*subject, key);
+            if (copy == invalid && Shared()) {
+                for (ID member : Members(ShopTeam(*subject), true)) {
+                    const auto& assignments = run.players[member].build.weapons;
+                    for (int i = 0; i < 4; ++i) if (assignments[i].category == key) {
+                        copy = assignments[i].purchase;
+                        AssignWeapon(member, i, "");
+                        break;
+                    }
+                    if (copy != invalid) break;
                 }
-                if (!donor) return false;
-                donor->weapons.erase(key);
-                if (donor->build.main_weapon == key) donor->build.main_weapon.clear();
-                if (donor->build.offhand_weapon == key) donor->build.offhand_weapon.clear();
-                acc.weapons.insert(key);
             }
-            if (weapon->offhand && acc.build.offhand_weapon == key) acc.build.offhand_weapon.clear();
-            else {
-                (weapon->offhand ? acc.build.offhand_weapon : acc.build.main_weapon) = key;
-                Net()->ProgressionWeaponAwarded(target, weapon->offhand);
-            }
+            if (copy == invalid) return false;
+            for (int i : group) if (i != previous) AssignWeapon(target, i, "");
+            if (previous < 0) AssignWeapon(target, slot, key, copy);
         }
     } else return false;
     if (action != "ready") run.ready.erase(actor);
@@ -1924,6 +2064,7 @@ Json::Value Snapshot(bool include_purchase_notice) {
             j["survival_clears"].append(row);
         }
     }
+    if (run.competitive_free_only) j["competitive_free_only"] = true;
     j["open"] = run.open; j["final"] = run.final; j["loop"] = run.loop;
     j["ms_left"] = run.deadline_ms > 0 ? std::max(0., run.deadline_ms-OnlineClockMs()) : -1.;
     j["ready"] = Json::Value(Json::arrayValue);
@@ -1951,6 +2092,7 @@ Json::Value Snapshot(bool include_purchase_notice) {
             r["reward_hands"].append(saved);
         }
         r["bone_health"] = b.bone_health; r["flesh_health"] = b.flesh_health; r["damage"] = b.damage; r["speed"] = b.speed;
+        r["throw_distance"] = b.throw_distance; r["throw_speed"] = b.throw_speed;
         r["fall_resistance"] = b.fall_resistance;
         r["stealth_passive"] = b.stealth_passive; r["stealth_active"] = b.stealth_active;
         r["luck"] = b.luck;
@@ -1962,10 +2104,19 @@ Json::Value Snapshot(bool include_purchase_notice) {
             else r["extra_weapons"].append(category);
         }
         r["weapons"] = Json::UInt64(mask);
-        const int main = WeaponCategories::ToLegacy(b.main_weapon), off = WeaponCategories::ToLegacy(b.offhand_weapon);
-        r["big"] = std::max(0, main); r["dagger_variant"] = std::max(0, off); r["dagger"] = !b.offhand_weapon.empty();
-        if (main < 0 && !b.main_weapon.empty()) r["main_category"] = b.main_weapon;
-        if (off < 0 && !b.offhand_weapon.empty()) r["offhand_category"] = b.offhand_weapon;
+        const auto* main = FirstCategory(b, false);
+        const auto* off = FirstCategory(b, true);
+        r["big"] = main ? std::max(0, WeaponCategories::ToLegacy(main->category)) : 0;
+        r["dagger_variant"] = off ? std::max(0, WeaponCategories::ToLegacy(off->category)) : 0;
+        r["dagger"] = off != nullptr;
+        for (const auto& slot : b.weapons) {
+            Json::Value selection;
+            if (!slot.category.empty()) {
+                selection["category"] = slot.category;
+                selection["purchase"] = slot.purchase;
+            }
+            r["assigned_weapons"].append(selection);
+        }
         r["ai"] = b.ai; r["trained"] = b.trained; r["recruited"] = b.recruited; r["owner"] = b.owner;
         j["players"].append(r);
     }
@@ -1976,6 +2127,7 @@ Json::Value Snapshot(bool include_purchase_notice) {
         r["team"] = row.first; r["w"] = WriteWallet(t.wallet);
         r["recipient"] = t.last_recipient; r["recruits"] = t.recruits;
         r["bone_health"] = t.bone_health; r["flesh_health"] = t.flesh_health; r["damage"] = t.damage; r["speed"] = t.speed;
+        r["throw_distance"] = t.throw_distance; r["throw_speed"] = t.throw_speed;
         r["fall_resistance"] = t.fall_resistance;
         r["stealth_passive"] = t.stealth_passive; r["stealth_active"] = t.stealth_active;
         r["luck"] = t.luck;
@@ -2050,6 +2202,8 @@ bool Restore(const Json::Value& j, bool validate_only) {
         next.round_completed = j["round_completed"].asBool();
         next.match_completed = j["match_completed"].asBool();
     }
+    if (j.isMember("competitive_free_only") && !j["competitive_free_only"].isBool()) return false;
+    next.competitive_free_only = j["open"].asBool() && j.get("competitive_free_only", false).asBool();
     next.open = j["open"].asBool(); next.final = j["final"].asBool(); next.loop = j["loop"].asBool();
     if (j.isMember("rolls_only") && !j["rolls_only"].isBool()) return false;
     double left = j["ms_left"].asDouble();
@@ -2103,6 +2257,8 @@ bool Restore(const Json::Value& j, bool validate_only) {
         }
         int old_main, old_offhand;
         if (!ReadWallet(r["w"],a.wallet) || !ReadCombatRanks(r,b) || !ReadInt(r["speed"],0,kMaxRank,b.speed) ||
+            !ReadInt(r.get("throw_distance",0),0,kMaxRank,b.throw_distance) ||
+            !ReadInt(r.get("throw_speed",0),0,kMaxRank,b.throw_speed) ||
             !ReadInt(r.get("fall_resistance",0),0,kMaxRank,b.fall_resistance) ||
             !ReadInt(r.get("stealth_passive",0),0,kMaxRank,b.stealth_passive) ||
             !ReadInt(r.get("stealth_active",0),0,kMaxRank,b.stealth_active) ||
@@ -2124,15 +2280,38 @@ bool Restore(const Json::Value& j, bool validate_only) {
                 a.weapons.insert(category.asString());
             }
         }
-        b.main_weapon = old_main ? WeaponCategories::FromLegacy(old_main) : "";
-        b.offhand_weapon = r["dagger"].asBool() ? WeaponCategories::FromLegacy(old_offhand) : "";
-        for (auto key : {"main_category", "offhand_category"}) {
-            if (!r.isMember(key)) continue;
-            if (!r[key].isString() || !a.weapons.count(r[key].asString())) return false;
-            (std::string(key) == "main_category" ? b.main_weapon : b.offhand_weapon) = r[key].asString();
+        if (r.isMember("assigned_weapons")) {
+            const auto& slots = r["assigned_weapons"];
+            if (!slots.isArray() || slots.size() != 4) return false;
+            for (unsigned i = 0; i < 4; ++i) {
+                const auto& slot = slots[i];
+                if (slot.isNull()) continue;
+                if (!slot.isObject() || !slot["category"].isString() || slot["category"].asString().empty() ||
+                    slot["category"].asString().size() > 80 || !slot["purchase"].isUInt()) return false;
+                b.weapons[i] = {slot["category"].asString(), slot["purchase"].asUInt()};
+            }
+        } else {
+            if ((r.isMember("main_category") && !r["main_category"].isString()) ||
+                (r.isMember("offhand_category") && !r["offhand_category"].isString())) return false;
+            std::string main = r.get("main_category", old_main ? WeaponCategories::FromLegacy(old_main) : "").asString();
+            std::string off = r.get("offhand_category", r["dagger"].asBool() ? WeaponCategories::FromLegacy(old_offhand) : "").asString();
+            for (const auto& id : {main, off}) {
+                if (id.empty()) continue;
+                if (!a.weapons.count(id)) return false;
+                const auto* cat = WeaponCategories::Find(id);
+                int slot = id == off ? 3 : cat && cat->can_sheathe ? 2 : 1;
+                b.weapons[slot] = {id, r["id"].asUInt()};
+            }
         }
         b.trained = r["trained"].asBool();
         b.recruited = r["recruited"].asBool(); b.owner = r["owner"].asUInt();
+    }
+    std::set<std::pair<ID, std::string>> used_weapons;
+    for (const auto& entry : next.players) for (const auto& assignment : entry.second.build.weapons) {
+        if (assignment.category.empty()) continue;
+        auto source = next.players.find(assignment.purchase);
+        if (source == next.players.end() || !source->second.weapons.count(assignment.category) ||
+            !used_weapons.emplace(assignment.purchase, assignment.category).second) return false;
     }
     for (const auto& r : j["teams"]) {
         if (!r.isObject() || !r["team"].isInt() || r["team"].asInt() < 1 ||
@@ -2141,6 +2320,8 @@ bool Restore(const Json::Value& j, bool validate_only) {
         if (!ReadWallet(r["w"],t.wallet) || !ReadInt(r["recruits"],0,100000,t.recruits) ||
             !ReadCombatRanks(r,t) ||
             !ReadInt(r["speed"],0,kMaxRank,t.speed) ||
+            !ReadInt(r.get("throw_distance",0),0,kMaxRank,t.throw_distance) ||
+            !ReadInt(r.get("throw_speed",0),0,kMaxRank,t.throw_speed) ||
             !ReadInt(r.get("fall_resistance",0),0,kMaxRank,t.fall_resistance)) return false;
         if (!ReadInt(r.get("stealth_passive",0),0,kMaxRank,t.stealth_passive) ||
             !ReadInt(r.get("stealth_active",0),0,kMaxRank,t.stealth_active) ||

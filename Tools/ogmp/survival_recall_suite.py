@@ -1,4 +1,6 @@
-"""Countdown staging and battery-end physical weapon recovery on a host and guest."""
+"""Four equipment sockets, real death drops and purchased weapon recall across two peers."""
+import json
+from pathlib import Path
 from .campaign_scaling_suite import RENDER_KEYS
 from .mode_settings_suite import SANDBOX_MAP, _code, _probe
 from .newcampaign_local_suite import _ready, _rows
@@ -7,7 +9,7 @@ from .scenarios import script_errors
 
 def survival_recall(ctx):
     keys = {**RENDER_KEYS, "player_invincible": "true"}
-    host = ctx.instance("recall_host", keys={**keys, "mp_port": "29586"})
+    host = ctx.instance("recall_host", width=1280, height=800, keys={**keys, "mp_port": "29586"})
     guest = ctx.instance("recall_guest", keys={**keys, "mp_port": "29587"})
     peers = (host, guest)
 
@@ -39,24 +41,18 @@ def survival_recall(ctx):
     def attach(common, actor, socket="_at_grip", mirror="false"):
         director(f'ReadObjectFromID({actor}).AttachItem(ReadObjectFromID({item(host, common)["id"]}),{socket},{mirror});')
 
-    def drop(peer, seat, common):
-        local = item(peer, common)["id"]
-        _code(peer, f'this_mo.DetachItem({local});NotifyItemDetach({local});ReadItemID({local}).ActivatePhysics();',
-              avatar(peer, seat))
-        wait(lambda: item(host, common)["held_by"] < 0, "owner dropped the physical item")
-
     _code(host, 'LobbyBeginHost();')
     guest.bridge.call("connect", ip="127.0.0.1:29586")
     wait(lambda: len(_rows(host)) == 2, "guest joins")
-    _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);LobbyAddBot();')
+    _code(host, f'LobbySetSelection("survival","","{SANDBOX_MAP}",false);')
     seats = _rows(host)
     owner = next(p["id"] for p in seats if p["host"])
-    visitor = next(p["id"] for p in seats if not p["host"] and not p["bot"])
-    bot = next(p["id"] for p in seats if p["bot"])
+    visitor = next(p["id"] for p in seats if not p["host"])
     for p in seats:
         _code(host, f'LobbySetPlayerTeam({p["id"]},1);')
     _code(host, 'LobbySetModeSetting("survival_seed",8);LobbySetModeSetting("progression",1);'
-          'LobbySetModeSetting("progression_shop",1);LobbySetModeSetting("progression_free_buffs",0);'
+          'LobbySetModeSetting("progression_shop",1);LobbySetModeSetting("progression_shared",1);'
+          'LobbySetModeSetting("progression_gain_round",1);LobbySetModeSetting("progression_free_buffs",0);'
           'LobbySetModeSetting("progression_timer",0);LobbyStart();')
     for peer in peers:
         _ready(peer, SANDBOX_MAP)
@@ -67,72 +63,105 @@ def survival_recall(ctx):
     foes = wait(raiders, "first wave deploys")
     for c in foes:
         _code(host, 'this_mo.static_char=true;this_mo.ReceiveScriptMessage("set_combat_allowed false");', c["id"])
-    last = foes[0]["id"]
-    knife = make("Data/Items/flint_knife_c2.xml")
-    staff = make("Data/Items/staffbasic.xml")
-    spare = make("Data/Items/rat_weapons/rat_throwing_blade.xml")
 
-    attach(knife, avatar(host, visitor))
-    wait(lambda: held(knife, visitor), "guest owns the painted knife")
-    drop(guest, visitor, knife)
-    attach(knife, last, "_at_sheathe")
-    wait(lambda: item(host, knife)["held_by"] == last, "last enemy took and sheathed the guest's knife")
+    def action(target, command, key=""):
+        return host.bridge.call("progression", actor=owner, target=target, action=command, key=key)["submitted"]
+    def inventory(target):
+        view = host.bridge.call("progression", actor=owner)["view"]
+        return next(member["inventory"] for member in view["equipment"] if member["equip_target"] == target)
+    def issued(seat):
+        return next((r for r in inventory(seat) if r.get("label")=="Cat rapier" and r.get("purchased")), None)
 
-    attach(staff, avatar(host, owner))
-    wait(lambda: held(staff, owner), "host owns the staff")
-    drop(host, owner, staff)
-    attach(staff, avatar(host, bot))
-    wait(lambda: held(staff, bot), "companion carries the host's staff")
-    attach(spare, avatar(host, owner))
-    wait(lambda: held(spare, owner), "host owns the spare blade")
-    drop(host, owner, spare)
+    hero, remote = avatar(host, owner), avatar(host, visitor)
+    sword = make("Data/Items/Bastard.xml")
+    attach(sword, remote)
+    wait(lambda: held(sword, visitor), "guest carries the non-purchased bastard sword")
+    director(f'array<int> winners={{{hero},{remote}}};for(int w=3;w<200;++w) ProgressionSurvivalClear(1,w,winners);'
+             'ProgressionBeginShop(false);')
+    wait(lambda: len(inventory(visitor)) == 4, "four real sockets exposed in the shop")
+    assert any("support_item" in row for row in inventory(visitor))
+    assert action(owner,"buy","rapier")
+    wait(lambda: issued(owner), "empty host received the bought rapier")
+    old_socket = next(i for i,r in enumerate(inventory(owner)) if r["assigned"]=="rapier")
+    assert "rapier" not in inventory(visitor)[2]["choices"]
+    def host_panel():
+        return next(row for row in host.bridge.status()["progression_ui"] if row["actor"] == owner)
+    def click_rect(key, button):
+        rect = wait(lambda: host_panel().get("weapon_rects", {}).get(key), "slot control is visible: "+key)
+        point = dict(x=round((rect[0]+rect[2])*.5), y=round((rect[1]+rect[3])*.5))
+        for buttons in (0,button,0):
+            host.bridge.call("pointer", **point, buttons=buttons)
+            host.bridge.status()
+    assert host_panel()["columns"]
+    click_rect(f"socket_{old_socket}@{owner}",4)
+    wait(lambda: inventory(visitor)[2]["choices"].count("rapier") == 1, "one unassigned shared copy")
+    # Both physical and assigned slots fit side-by-side in the equipment column.
+    click_rect(f"socket_2@{owner}",1)
+    wait(lambda: f"equip_2:rapier@{owner}" in host_panel().get("weapon_rects",{}), "unassigned rapier in socket dropdown")
+    click_rect(f"socket_2@{owner}",1)
+    assert action(visitor,"equip_slot","2:rapier")
+    wait(lambda: issued(visitor) and issued(visitor)["slot"]=="Left belt", "rapier reaches the requested hip")
+    rapier = issued(visitor)["item"]
+    wait(lambda: held(rapier,visitor) and held(sword,visitor), "both peers retain the held 2H sword alongside the owned rapier")
+    assert "rapier" not in inventory(owner)[2]["choices"]
+    assert not action(owner,"equip_slot","2:rapier")
+    assert action(owner,"force_finish")
+
+    victim = avatar(guest,visitor)
+    _code(guest, 'SetKnockedOut(_dead);Ragdoll(_RGDL_LIMP);', victim)
+    wait(lambda: all(item(p, sword)["held_by"] < 0 and item(p, rapier)["held_by"] < 0 for p in peers),
+         "remote death drops both hand and belt weapons")
+    attach(rapier, foes[0]["id"], "_at_sheathe")
+    wait(lambda: item(host, rapier)["held_by"]==foes[0]["id"], "live raider has the acquired purchase")
+    director("Online_RecallSurvivalWeapons();")
+    assert item(host, rapier)["held_by"] == foes[0]["id"], "recall stole a living enemy's weapon"
     for c in raiders():
         _code(host, 'SetKnockedOut(_dead);Ragdoll(_RGDL_LIMP);', c["id"])
     wait(lambda: _probe(host, "int(phase)", "level", "level_specific") == "4", "finishing camera")
-    assert item(host, spare)["held_by"] < 0
-    wait(lambda: host.bridge.call("progression", actor=owner)["view"]["shop_open"], "shop opens")
-    wait(lambda: held(knife, visitor) and held(spare, owner), "host and remote guest recover original physical items")
-    assert held(staff, bot), "a carried weapon was stolen from a companion"
-
-    # A recovered wave weapon must stay where it was dropped when all four
-    # compatible sockets are occupied, including during the next battery cleanup.
-    loose = make("Data/Items/flint_knife.xml")
-    actor = avatar(host, owner)
-    attach(loose, actor)
-    wait(lambda: held(loose, owner), "host picks up a wave weapon")
-    drop(host, owner, loose)
-    director(f'ReadObjectFromID({item(host, loose)["id"]}).GetScriptParams().SetInt("Survival Weapon",1);')
-    # Holding a lone offhand knife automatically moves it to the primary
-    # hand. Fill the primary first and check the actual socket on the owner.
-    primary = int(_probe(host, "primary_weapon_slot", actor))
-    sockets = (("_at_grip", "true"), ("_at_grip", "false"), ("_at_sheathe", "false"), ("_at_sheathe", "true"))
-    for i in (primary, 1 - primary, 2, 3):
-        if int(_probe(host, f'weapon_slots[{i}]', actor)) < 0:
-            blocker = make("Data/Items/flint_knife.xml")
-            local = item(host, blocker)["id"]
-            socket, mirror = sockets[i]
-            _code(host, f'this_mo.AttachItemToSlot({local},{socket},{mirror});'
-                  f'HandleEditorAttachment({local},{socket},{mirror});', actor)
-            wait(lambda: held(blocker, owner) and int(_probe(host, f'weapon_slots[{i}]', actor)) == local,
-                 "compatible inventory slot filled")
-    director("Online_RecallSurvivalWeapons();")
-    assert item(host, loose)["held_by"] < 0 and item(guest, loose)["held_by"] < 0
-
+    wait(lambda: item(host, rapier)["held_by"] < 0, "defeated raider dropped its sheathed weapon")
+    director("due=the_time;")
+    wait(lambda: host.bridge.call("progression", actor=owner)["view"]["shop_open"], "shop opens after battle")
+    assert all(item(p, sword)["held_by"] < 0 for p in peers), "ordinary floor loot was recalled"
     def prepared(peer):
         return {c["common_id"] for c in peer.bridge.state()
                 if not c["enabled"] and float(c["pos"][1]) > -98 and
                 _probe(peer, f'ReadObjectFromID({c["id"]}).GetScriptParams().HasParam("Survival Staged")', "level") == "true"}
-    staged = wait(lambda: prepared(host) & prepared(guest), "next battery has dormant bodies on both peers")
+    wait(lambda: prepared(host) & prepared(guest), "next battery has dormant bodies on both peers")
     assert not raiders()
-    for seat in [owner, visitor]:
-        peer = host if seat == owner else guest
-        peer.bridge.call("progression", actor=seat, action="ready")
+    assert action(owner,"force_finish")
     director("due=the_time;")
-    wait(lambda: _probe(host, "int(phase)", "level", "level_specific") == "0", "first wave countdown")
-    director("due=the_time;")
-    wait(lambda: bool(staged & {r["common_id"] for r in raiders()}), "prepared bodies activate at the timer")
-    assert item(host, loose)["held_by"] < 0 and item(guest, loose)["held_by"] < 0
+    wait(lambda: held(rapier,visitor), "revived guest receives the same owned weapon")
+    assert all(item(p, sword)["held_by"] < 0 for p in peers)
+    director("Online_RecallSurvivalWeapons();")
+    assert all(item(p, sword)["held_by"] < 0 for p in peers)
+    director("SessionSave(2);")
+    card = Path(host.writedir, "Data/SessionSaves/slot2.json")
+    wait(card.is_file, "saved survival inventory")
+    data = json.loads(card.read_text())
+    rows = data["world"]["survival_floor"]
+    assert any(row["path"] == "Data/Items/Bastard.xml" and "purchase" not in row for row in rows), rows
+    accounts = data["session_mods"]["og-online-progression"]["runtime"]["players"]
+    assert next(a for a in accounts if a["id"]==visitor)["assigned_weapons"][2]=={"category":"rapier","purchase":owner}
+    assert _probe(host,"SessionLoad(2)","level") == "true"
+    wait(lambda: all(p.bridge.status()["online"]["lobby_waiting"] and not p.bridge.status()["level_loaded"] for p in peers),
+         "resumed lobby")
+    _code(host,"LobbyStart();")
+    for p in peers: _ready(p,SANDBOX_MAP)
+    wait(lambda: all(any(i["file"]=="Data/Items/Bastard.xml" and i["held_by"] < 0 for i in items(p)) for p in peers),
+         "unowned drop restored to floor on both peers")
+    wait(lambda: all(any(i["file"]=="Data/Items/Rapier.xml" and i["held_by"] == avatar(p,visitor) for i in items(p)) for p in peers),
+         "saved rapier belongs to the selected guest")
+    director("ProgressionBeginShop(false);")
+    wait(lambda: host.bridge.call("progression",actor=owner)["view"]["shop_open"], "shop after cold resume")
+    assert action(owner,"buy","rapier")
+    wait(lambda: sum(r.get("assigned")=="rapier" for r in inventory(visitor)) == 2, "two copies assigned to one fighter")
+    for slot,r in enumerate(inventory(visitor)):
+        if r["assigned"]=="rapier": assert action(visitor,"equip_slot",f"{slot}:none")
+    assert inventory(visitor)[0]["choices"].count("rapier") == 1
+    assert action(visitor,"equip_slot","0:rapier") and action(visitor,"equip_slot","1:rapier")
+    wait(lambda: all(inventory(visitor)[i].get("purchased") for i in (0,1)), "both rapiers occupy distinct hands")
+    assert inventory(visitor)[0]["item"] != inventory(visitor)[1]["item"]
+    assert not action(owner,"equip_slot","2:rapier"), "a third socket cannot use either assigned copy"
     assert not script_errors(host) and not script_errors(guest)
-    return {"passed": True, "metrics": {"original_weapons_returned": 2, "companion_kept_staff": True,
-                                         "loose_weapon_survived_full_inventory": True,
-                                         "prepared_ids_reused": len(staged & {r["common_id"] for r in raiders()})}, "notes": []}
+    return {"passed": True, "metrics": {"remote_death_drops": 2, "purchases_recalled": 1, "unowned_left_on_floor": 1,
+                                         "copies_in_separate_hands": 2, "floor_save_restored": True}}

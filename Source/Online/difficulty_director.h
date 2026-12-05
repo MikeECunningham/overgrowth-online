@@ -5,8 +5,8 @@
 
 namespace DifficultyDirector {
 // Nibbles store purchased ranks in the save. Preserve their order.
-enum Option { Endurance, Power, Training, Protection, Armament, OptionCount };
-constexpr int limits[] = {12, 8, 6, 9, 3};
+enum Option { Endurance, Power, Training, Protection, Armament, ThrowDistance, ThrowSpeed, OptionCount };
+constexpr int limits[] = {12, 8, 6, 9, 3, 6, 6};
 inline int Rank(int plan, Option option) { return (plan >> (4 * option)) & 15; }
 // A dagger costs one point. Replacing it with a sword, then a spear,
 // costs four more points at each step.
@@ -23,7 +23,7 @@ inline int Cost(int plan) {
     return total;
 }
 inline int Options(const CampaignDifficulty::Sample& s) {
-    int mask = (s.stats || s.pressure > 0) ? (1 << Endurance) | (1 << Power) : 0;
+    int mask = (s.stats || s.pressure > 0) ? (1 << Endurance) | (1 << Power) | (1 << ThrowDistance) | (1 << ThrowSpeed) : 0;
     if (s.ai) mask |= 1 << Training;
     if (s.armor) mask |= 1 << Protection;
     if (s.weapons) mask |= 1 << Armament;

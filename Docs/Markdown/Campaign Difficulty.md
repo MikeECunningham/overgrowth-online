@@ -207,7 +207,7 @@ leaders are replaced; fighting, investigating, and weapon pickup take priority
 over returning to escort formation. New bots default to the MC team; couch joins
 inherit their local leader's team, with explicit team dropdowns creating enemies.
 
-Escorts take combat and crouch cues from their assigned human. Seeing or hearing
+Campaign escorts using either **PvE** or **PvP** take combat and crouch cues from their assigned human. Seeing or hearing
 an enemy alone does not start an attack. The player attacking, recent damage, or
 an enemy attacking/chasing the player or escort permits normal defensive combat;
 after four quiet seconds the bot returns to following. Crouching follows the
@@ -215,6 +215,16 @@ player, with the usual pickup, body-investigation and struggle behavior taking
 priority. Navigation and visibility checks remain the game's existing systems;
 there is no added cover-seeking or bush-selection planner. Bots without a human
 buddy and Arena combatants retain their autonomous behavior.
+
+Campaign, Survival, Deathmatch and Capture the Flag default lobby bots to **PvP**.
+PvP bots share firsthand sightings, including enemies seen by nearby human teammates.
+Campaign escorts remember these contacts while holding fire. Once combat starts,
+they can use them to choose a target. Their normal
+engagement radius is 28 metres. Capture the Flag can shorten that range and
+leash a defender to its base. After brief loss of sight, the bot returns to its
+assignment. Authored campaign enemies and Survival wave enemies keep their individual
+perception. In a quiet interval, unarmed Survival companions search for a
+reachable floor weapon up to 24 metres away.
 
 ## Other campaigns and author overrides
 

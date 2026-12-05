@@ -34,6 +34,7 @@ struct LobbyPlayer {
     bool host = false;
     bool leader = false;
     bool bot = false;
+    int bot_ai = 0;
     int bot_difficulty = 0;
     int team = 1;
     int lobby_team = 1;
@@ -41,6 +42,7 @@ struct LobbyPlayer {
     int screen = 0;
     bool connected = true;
     bool placeholder = false;
+    bool team_reserved = false;
     std::string slot_uid;
     int slot_index = 0;
 };
@@ -53,21 +55,32 @@ void ConstructOption(void* memory) { new (memory) LobbyOption(); }
 void CopyOption(const LobbyOption& option, void* memory) { new (memory) LobbyOption(option); }
 void DestroyOption(void* memory) { static_cast<LobbyOption*>(memory)->~LobbyOption(); }
 
-CScriptArray* LobbyOptions() {
+CScriptArray* LobbyOptionsFor(const std::string& placement) {
     auto* engine = asGetActiveContext()->GetEngine();
     auto* options = CScriptArray::Create(engine->GetTypeInfoByDecl("array<LobbyOption>"), asUINT(0));
     const auto* online = Online::Instance();
     for (const auto* mod : ModLoading::Instance().GetMods()) {
         if (!mod->IsActive()) continue;
         for (const auto& option : mod->session.lobby_settings) {
-            if (!option.placement.empty() || !online->ModeSettingAvailable(option.modes)) continue;
-            if (!option.depends_on.empty() && !online->ModeSetting(option.depends_on)) continue;
+            if (option.placement != placement || !online->ModeSettingAvailable(option.modes)) continue;
+            const auto* parent = &option;
+            size_t depth = 0;
+            while (parent && !parent->depends_on.empty()) {
+                const auto& settings = mod->session.lobby_settings;
+                auto found = std::find_if(settings.begin(), settings.end(), [&](const LobbyOption& candidate) {
+                    return candidate.key == parent->depends_on;
+                });
+                parent = ++depth <= settings.size() && found != settings.end() && online->ModeSetting(found->key) ? &*found : nullptr;
+            }
+            if (!parent) continue;
             // InsertLast copies the value. Scripts only see a copy of the manifest.
             options->InsertLast(const_cast<LobbyOption*>(&option));
         }
     }
     return options;
 }
+CScriptArray* LobbyOptions() { return LobbyOptionsFor(""); }
+CScriptArray* TeamOptions() { return LobbyOptionsFor("team"); }
 CScriptArray* OptionChoices(const LobbyOption& option) {
     auto* engine = asGetActiveContext()->GetEngine();
     auto* choices = CScriptArray::Create(engine->GetTypeInfoByDecl("array<string>"), asUINT(option.ChoiceCount(Online::Instance()->IsSurvivalMode())));
@@ -114,6 +127,7 @@ bool BeginHost(bool local_only) {
 }
 bool ManageSaves() { return !Online::Instance()->IsActive() || (Online::Instance()->IsHosting() && IsHost()); }
 bool SaveCard(int slot) { return ManageSaves() && SessionSaves::Save(slot); }
+bool DeleteCard(int slot, const std::string& image) { return ManageSaves() && SessionSaves::Delete(slot, image); }
 bool LoadCard(int slot) { return ManageSaves() && SessionSaves::Load(slot); }
 bool AddLocal() {
     if (!CanManageLocal()) return false;
@@ -165,8 +179,16 @@ std::string Campaign() { return Online::Instance()->LobbyCampaign(); }
 std::string Map() { return Online::Instance()->LobbyMap(); }
 int LobbySaveSlot() { return Online::Instance()->LobbySaveSlot(); }
 int ModeSetting(const std::string& key) { return Online::Instance()->ModeSetting(key); }
+int TeamModeSetting(const std::string& key, int team) {
+    return Online::Instance()->ModeSetting(key + "@" + std::to_string(team));
+}
+bool SetTeamModeSetting(const std::string& key, int team, int value) {
+    return Online::Instance()->SetModeSetting(key + "@" + std::to_string(team), value, MenuPlayerID());
+}
 bool SetModeSetting(const std::string& key, int value) { return Online::Instance()->SetModeSetting(key, value, MenuPlayerID()); }
 bool Build() { return Online::Instance()->LobbyBuild(); }
+bool HonourMode() { return Online::Instance()->LobbyHonourMode(); }
+bool SetHonourMode(bool enabled) { return Online::Instance()->SetLobbyHonourMode(enabled, MenuPlayerID()); }
 bool AllowAllPause() { return Online::Instance()->LobbyAllowAllPause(); }
 bool ForceTeams() { return Online::Instance()->LobbyForceTeams(); }
 std::string CampaignTeamAffiliation(int team) { return Online::Instance()->CampaignTeamAffiliation(team); }
@@ -209,6 +231,10 @@ bool SetName(unsigned id, const std::string& name) {
 }
 bool SetRespawnTeam(unsigned id, int team) { return Online::Instance()->SetLobbyTeam(id, team, MenuPlayerID(), true); }
 bool SetTeam(unsigned id, int team) { return Online::Instance()->SetLobbyTeam(id, team, MenuPlayerID()); }
+int AIStyle() { return Online::Instance()->LobbyAIStyle(); }
+bool SetAIStyle(int choice) { return Online::Instance()->SetLobbyAIStyle(LobbyAuthority::InvalidPlayer, choice, MenuPlayerID()); }
+bool SetBotAIStyle(unsigned id, int choice) { return id != LobbyAuthority::InvalidPlayer && Online::Instance()->SetLobbyAIStyle(id, choice, MenuPlayerID()); }
+bool BotUsesPvP(unsigned id) { return Online::Instance()->LobbyBotUsesPvP(id); }
 bool SetBotDifficulty(unsigned id, int choice) { return Online::Instance()->SetLobbyBotDifficulty(id, choice, MenuPlayerID()); }
 bool SetScreen(unsigned id, int screen) { return CanManageLocal() && Online::Instance()->SetLobbyScreen(id, screen, MenuPlayerID()); }
 bool SetAllowAllPause(bool allowed) { return Online::Instance()->SetLobbyAllowAllPause(allowed, MenuPlayerID()); }
@@ -268,7 +294,9 @@ CScriptArray* PlayerArray() {
     for (const auto& slot : slots) {
         LobbyPlayer row;
         row.id = slot.id; row.slot_uid = slot.uid; row.slot_index = static_cast<int>(slot.order);
+        row.team_reserved = slot.team_reserved;
         row.name = slot.name; row.team = row.lobby_team = slot.team; row.bot = slot.is_bot;
+        row.bot_ai = int(slot.bot_ai);
         row.bot_difficulty = int(slot.bot_difficulty);
         row.next_team = slot.next_team;
         const auto occupied = std::find_if(players.begin(), players.end(), [&slot](const PlayerState& p) { return p.player_id == slot.id; });
@@ -291,7 +319,7 @@ CScriptArray* PlayerArray() {
 }
 unsigned Revision() {
     std::ostringstream state;
-    state << Mode() << '|' << Campaign() << '|' << Map() << '|' << Build() << '|' << AllowAllPause() << '|' << ForceTeams()
+    state << Mode() << '|' << Campaign() << '|' << Map() << '|' << Build() << '|' << AllowAllPause() << '|' << HonourMode() << '|' << AIStyle() << '|' << ForceTeams()
           << '|' << HostControlsTeams() << '|' << MigrationStatus() << '|' << MigrationBusy() << '|' << Online::Instance()->LobbySaveSlot();
     for (const auto& player : Players()) {
         state << '|' << player.player_id << ':' << player.peer_id << ':' << player.local_index << ':' << player.playername
@@ -299,7 +327,7 @@ unsigned Revision() {
               << ':' << Online::Instance()->IsLobbyLeader(player.player_id) << ':' << Online::Instance()->AssignedModeTeam(player.object_id) << ':' << player.is_bot;
     }
     state << '|' << Online::Instance()->LobbyAutoAdmission() << '|' << AllowLatecomers();
-    for (const auto& slot : Online::Instance()->GetLobbySlots()) state << '|' << slot.id << ':' << slot.uid << ':' << slot.name << ':' << slot.team << ':' << slot.is_bot << ':' << int(slot.bot_difficulty) << ':' << slot.next_team;
+    for (const auto& slot : Online::Instance()->GetLobbySlots()) state << '|' << slot.id << ':' << slot.uid << ':' << slot.name << ':' << slot.team << ':' << slot.is_bot << ':' << int(slot.bot_difficulty) << ':' << int(slot.bot_ai) << ':' << slot.next_team;
     return static_cast<unsigned>(std::hash<std::string>()(state.str()));
 }
 
@@ -597,8 +625,10 @@ void AttachLobby(ASContext* context) {
     context->RegisterObjectProperty("LobbyPlayer", "bool connected", asOFFSET(LobbyPlayer, connected));
     context->RegisterObjectProperty("LobbyPlayer", "bool placeholder", asOFFSET(LobbyPlayer, placeholder));
     context->RegisterObjectProperty("LobbyPlayer", "string slot_uid", asOFFSET(LobbyPlayer, slot_uid));
+    context->RegisterObjectProperty("LobbyPlayer", "bool team_reserved", asOFFSET(LobbyPlayer, team_reserved));
     context->RegisterObjectProperty("LobbyPlayer", "int slot_index", asOFFSET(LobbyPlayer, slot_index));
     context->RegisterObjectProperty("LobbyPlayer", "int next_team", asOFFSET(LobbyPlayer, next_team));
+    context->RegisterObjectProperty("LobbyPlayer", "int bot_ai", asOFFSET(LobbyPlayer, bot_ai));
     context->RegisterObjectProperty("LobbyPlayer", "int bot_difficulty", asOFFSET(LobbyPlayer, bot_difficulty));
 #define LOBBY_FN(declaration, function) context->RegisterGlobalFunction(declaration, asFUNCTION(function), asCALL_CDECL)
     LOBBY_FN("void LobbyCaptureRoleDevice(bool keep_choice = false, bool keyboard_submit = false)", CaptureRoleDevice);
@@ -618,6 +648,7 @@ void AttachLobby(ASContext* context) {
     LOBBY_FN("bool SessionCanSave()", SessionSaves::CanWrite);
     LOBBY_FN("bool SessionSaveExists(int)", SessionSaves::Exists);
     LOBBY_FN("string SessionSaveCard(int,const string &in)", SessionSaves::Card);
+    LOBBY_FN("bool SessionDelete(int,const string &in)", DeleteCard);
     LOBBY_FN("bool SessionSave(int)", SaveCard);
     LOBBY_FN("bool SessionLoad(int)", LoadCard);
     LOBBY_FN("string SessionSaveStatus()", SessionSaves::Status);
@@ -644,6 +675,9 @@ void AttachLobby(ASContext* context) {
     LOBBY_FN("array<LobbyPlayer>@ LobbyPlayers()", PlayerArray);
     LOBBY_FN("string LobbyGetMode()", Mode); LOBBY_FN("string LobbyGetCampaign()", Campaign); LOBBY_FN("string LobbyGetMap()", Map);
     LOBBY_FN("int LobbyGetSaveSlot()", LobbySaveSlot);
+    LOBBY_FN("array<LobbyOption>@ LobbyTeamOptions()", TeamOptions);
+    LOBBY_FN("int LobbyGetTeamSetting(const string &in, int)", TeamModeSetting);
+    LOBBY_FN("bool LobbySetTeamSetting(const string &in, int, int)", SetTeamModeSetting);
     LOBBY_FN("int LobbyGetModeSetting(const string &in)", ModeSetting);
     LOBBY_FN("bool LobbySetModeSetting(const string &in, int)", SetModeSetting);
     LOBBY_FN("int LobbyNewSeed(int previous)", Online::NewLobbySeed);
@@ -668,7 +702,12 @@ void AttachLobby(ASContext* context) {
     LOBBY_FN("bool LobbySetSelection(const string &in, const string &in, const string &in, bool)", SetSelection);
     LOBBY_FN("bool LobbySetPlayerName(uint, const string &in)", SetName);
     LOBBY_FN("bool LobbySetPlayerTeam(uint, int)", SetTeam); LOBBY_FN("bool LobbySetPlayerScreen(uint, int)", SetScreen);
+    LOBBY_FN("int LobbyGetAIStyle()", AIStyle);
+    LOBBY_FN("bool LobbySetAIStyle(int)", SetAIStyle);
+    LOBBY_FN("bool LobbySetBotAIStyle(uint, int)", SetBotAIStyle);
+    LOBBY_FN("bool LobbyBotUsesPvP(uint)", BotUsesPvP);
     LOBBY_FN("bool LobbySetBotDifficulty(uint, int)", SetBotDifficulty);
+    LOBBY_FN("bool LobbyGetHonourMode()", HonourMode); LOBBY_FN("bool LobbySetHonourMode(bool)", SetHonourMode);
     LOBBY_FN("bool LobbySetAllowAllPause(bool)", SetAllowAllPause);
     LOBBY_FN("bool LobbyCanRemovePlayer(uint)", CanRemove); LOBBY_FN("bool LobbyRemovePlayer(uint)", Remove);
     LOBBY_FN("bool LobbyEndGame()", EndGame); LOBBY_FN("void LobbySetJoinInputEnabled(bool)", SetJoinInputEnabled);

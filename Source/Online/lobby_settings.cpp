@@ -5,11 +5,21 @@
 #include <random>
 
 namespace {
-const ModInstance::LobbySetting* FindModeSetting(const std::string& key) {
+const ModInstance::LobbySetting* FindModeSetting(const std::string& stored_key, int* team_id = nullptr) {
+    const size_t separator = stored_key.find('@');
+    int team = 0;
+    if (separator != std::string::npos) {
+        const std::string suffix = stored_key.substr(separator + 1);
+        if (suffix.empty() || suffix.size() > 4 || suffix[0] == '0' ||
+            suffix.find_first_not_of("0123456789") != std::string::npos) return nullptr;
+        team = std::stoi(suffix);
+        if (team > static_cast<int>(LobbyAuthority::kMaxSlots)) return nullptr;
+    }
+    if (team_id) *team_id = team;
     for (const auto* mod : ModLoading::Instance().GetMods()) {
         if (!mod->IsActive()) continue;
         for (const auto& option : mod->session.lobby_settings)
-            if (option.key == key) return &option;
+            if (stored_key.compare(0, separator, option.key) == 0 && (option.placement == "team") == (team != 0)) return &option;
     }
     return nullptr;
 }
@@ -50,7 +60,7 @@ std::string Online::ModeSettingsKey() const { return lobby_build_ ? "build" : lo
 bool Online::ModeSettingAvailable(const std::string& modes) const {
     if (lobby_build_ || lobby_mode_.empty()) return false;
     if (modes.empty()) return true;
-    const char* type = IsDeathmatch() ? "deathmatch" : IsSurvivalMode() ? "survival" : lobby_mode_ == "com-wolfire-arena" ? "arena" :
+    const char* type = IsCTF() ? "ctf" : IsDeathmatch() ? "deathmatch" : IsSurvivalMode() ? "survival" : lobby_mode_ == "com-wolfire-arena" ? "arena" :
                        IsCampaignPlayMode() ? "campaign" : "sandbox";
     // Compare whole comma-separated tokens, also for custom campaign IDs.
     return ("," + modes + ",").find("," + std::string(type) + ",") != std::string::npos;
@@ -79,12 +89,14 @@ bool Online::ReceiveLobbyModeSettings(const Json::Value& modes, bool validate_on
     return true;
 }
 int Online::ModeSetting(const std::string& key) const {
-    const auto* option = FindModeSetting(key);
+    int team;
+    const auto* option = FindModeSetting(key, &team);
     if (!option) return 0;
+    const int fallback = team && !(team % 2) && option->even_team_default >= 0 ? option->even_team_default : option->default_value;
     const auto mode = mode_settings_.find(ModeSettingsKey());
-    if (mode == mode_settings_.end()) return option->default_value;
+    if (mode == mode_settings_.end()) return fallback;
     const auto setting = mode->second.find(key);
-    if (setting == mode->second.end() || !ValidChoice(option, setting->second, mode->first)) return option->default_value;
+    if (setting == mode->second.end() || !ValidChoice(option, setting->second, mode->first)) return fallback;
     return setting->second;
 }
 bool Online::SetModeSetting(const std::string& key, int value, PlayerID actor) {

@@ -1,6 +1,6 @@
 // Host-run Survival level script. Apache-2.0.
 const string mod_id = "og-online-survival";
-const float wave_interval = 20.0f;
+float WaveInterval(int opponents) { return 20.0f + 3.0f * max(0, opponents - 1); }
 const int deployment_seconds = 4;
 const float battery_break = 10.0f - deployment_seconds;
 const int victory_countdown = 10;
@@ -32,7 +32,8 @@ vec3 home;
 array<int> teams, eliminated, winning_slots;
 class TeamScore {
     int team, waves, kills;
-    int peak_members = 0;
+    int peak_members = 0, launched = 0, last_tick_second = 0;
+    float delay = 0; // During combat, the team's next deadline is due + delay.
     float last_contact = 0;
 }
 array<TeamScore@> scores;
@@ -66,6 +67,7 @@ array<Wave@> waves;
 int text_id = -1, score_id = -1;
 string status_text, score_text;
 float status_width = 0, status_height = 0;
+int status_canvas_height = 80;
 int score_height = 0;
 int last_result_press = -2;
 float next_hud = -1.0f;
@@ -131,10 +133,30 @@ void DrawNeutralMarkers() {
 }
 
 void CountdownTick() {
+    if (phase == fighting) {
+        array<string> recipients(4);
+        array<int> counts(4);
+        for (uint i = 0; i < teams.length(); ++i) {
+            TeamScore@ score = ScoreFor(teams[i]);
+            int tick = int(ceil(due + score.delay - the_time));
+            if (score.launched >= wave_count || eliminated.find(score.team) >= 0 || tick < 1 || tick > 3) tick = 0;
+            if (tick > 0 && tick != score.last_tick_second) {
+                recipients[tick] += " " + score.team;
+                ++counts[tick];
+            }
+            score.last_tick_second = tick;
+        }
+        for (int tick = 1; tick <= 3; ++tick) if (counts[tick] > 0) {
+            string cue = "ohl survival countdown " + tick;
+            if (counts[tick] < int(teams.length())) cue += recipients[tick];
+            level.SendMessage(cue);
+        }
+        return;
+    }
     int second = int(ceil(due - the_time));
     // The final four seconds of a battery break are the deployment phase.
     // Announce the approaching first wave just once across that transition.
-    if (phase != victory && phase != preparing && !(phase == fighting && launched < wave_count)) second = 0;
+    if (phase != victory && phase != preparing) second = 0;
     if (second < 1 || second > 3) second = 0;
     if (second != 0 && second != last_countdown_second)
         level.SendMessage("ohl survival countdown " + second);
@@ -298,10 +320,11 @@ const array<int> species_cost = {2, 1, 2, 5, 11, 22};
 const array<int> weapon_cost = {1, 3, 5, 9};
 const int max_wave_fighters = 10;
 
-int WaveBudget(int number, int wave, int members) {
+int WaveBudget(int number, int wave, int members, int total_waves = 0) {
     int base = min(80, max(1, number));
     int step = 1 + min(3, (base - 1) / 10);
-    return base + (wave - 1) * step + min(4, max(0, members - 1)) * min(4, base);
+    int extra_waves = (total_waves > 0 ? total_waves : WavesForBattery(number)) - 1;
+    return max(1, base - extra_waves + (wave - 1) * step + min(4, max(0, members - 1)) * min(4, base));
 }
 
 uint MixSeed(uint x) {
@@ -324,8 +347,8 @@ class WaveOffer {
     int kind, weapon, upgrades, cost, weight;
 }
 
-array<Raider@> PlanWave(int seed, int number, int wave, int members, int team, int credits = 0, int options = 0) {
-    int budget = max(1, WaveBudget(number, wave, members) + credits);
+array<Raider@> PlanWave(int seed, int number, int wave, int members, int team, int credits = 0, int options = 0, int total_waves = 0) {
+    int budget = max(1, WaveBudget(number, wave, members, total_waves) + credits);
     WaveRandom random;
     // Equally sized teams face the same draw regardless of roster iteration order.
     random.state = WaveSeed(seed, number, wave) + uint(members);
@@ -439,7 +462,7 @@ Forecast@ Formation(int number, int wave, int team, int members) {
     Forecast@ f = Forecast();
     f.battery = number; f.wave = wave; f.team = team; f.members = members; f.seed = seed;
     f.credits = credits; f.options = options;
-    f.fighters = PlanWave(seed, number, wave, members, team, credits, options);
+    f.fighters = PlanWave(seed, number, wave, members, team, credits, options, number == battery ? wave_count : WavesForBattery(number));
     forecasts.insertLast(f);
     return f;
 }
@@ -449,7 +472,7 @@ Forecast@ Formation(int number, int wave, int team, int members) {
 // game thread. Disabled objects have no AI or collision while waiting.
 void PrepareNextWave(const array<PlayerState> &in seats) {
     bool next_battery = phase == resting;
-    if (!next_battery && phase != preparing && !(phase == fighting && launched < wave_count)) return;
+    if (!next_battery && phase != preparing && (phase != fighting || LowestLaunched() == wave_count)) return;
     array<int> present = RosterTeams(seats);
     for (int i = int(forecasts.length()) - 1; i >= 0; --i) {
         int team = forecasts[i].team;
@@ -462,7 +485,9 @@ void PrepareNextWave(const array<PlayerState> &in seats) {
         int count = Members(seats, team, !next_battery).length();
         if (count == 0) continue;
         if (!next_battery) count = max(count, ScoreFor(team).peak_members);
-        Forecast@ f = Formation(next_battery ? battery + 1 : battery, next_battery ? 1 : launched + 1, team, count);
+        int next_wave = next_battery ? 1 : ScoreFor(team).launched + 1;
+        if (!next_battery && next_wave > wave_count) continue;
+        Forecast@ f = Formation(next_battery ? battery + 1 : battery, next_wave, team, count);
         for (uint j = 0; j < f.fighters.length(); ++j) {
             Raider@ r = f.fighters[j];
             // The original deployment anchor is inside the playable world.
@@ -554,27 +579,36 @@ bool Spawn(Raider@ r, int wave, const array<int> &in targets, const array<int> &
     return true;
 }
 
-void Launch(const array<PlayerState> &in seats) {
-    Wave@ w = Wave();
-    w.number = ++launched;
-    Online_ChallengeEncounterBegin(WaveKey(launched));
-    Online_CaptureEnemyDifficulty(false);
-    for (uint i = 0; i < teams.length(); ++i) {
-        int team = teams[i];
-        int n = Members(seats, team, true).length();
-        if (n == 0 || eliminated.find(team) >= 0) continue;
-        w.teams.insertLast(team);
-        // Losing a teammate cannot make the last wave cheaper than the opener.
-        TeamScore@ score = ScoreFor(team);
-        if (launched == 1) score.last_contact = the_time;
-        score.peak_members = max(score.peak_members, n);
-        Forecast@ f = Formation(battery, launched, team, score.peak_members);
-        for (uint j = 0; j < f.fighters.length(); ++j) w.remaining.insertLast(f.fighters[j]);
-        f.fighters.resize(0);  // the live wave now owns these objects
+int LowestLaunched() {
+    int lowest = wave_count;
+    for (uint i = 0; i < teams.length(); ++i)
+        if (eliminated.find(teams[i]) < 0) lowest = min(lowest, ScoreFor(teams[i]).launched);
+    return lowest;
+}
+
+void LaunchTeam(int team, int members) {
+    TeamScore@ score = ScoreFor(team);
+    int number = ++score.launched;
+    if (number > launched) {
+        launched = number;
+        Online_ChallengeEncounterBegin(WaveKey(number));
+        Online_CaptureEnemyDifficulty(false);
     }
-    while (!forecasts.isEmpty()) DiscardForecast(int(forecasts.length()) - 1);
-    waves.insertLast(w);
-    due = the_time + wave_interval;
+    Wave@ w;
+    for (uint i = 0; i < waves.length(); ++i)
+        if (waves[i].number == number) { @w = waves[i]; break; }
+    if (w is null) {
+        @w = Wave();
+        w.number = number;
+        waves.insertLast(w);
+    }
+    w.teams.insertLast(team);
+    if (number == 1) score.last_contact = the_time;
+    score.peak_members = max(score.peak_members, members);
+    Forecast@ f = Formation(battery, number, team, score.peak_members);
+    score.delay = the_time - due + WaveInterval(f.fighters.length());
+    for (uint j = 0; j < f.fighters.length(); ++j) w.remaining.insertLast(f.fighters[j]);
+    forecasts.removeAt(forecasts.findByRef(f));
 }
 
 void CleanupCorpses() {
@@ -594,7 +628,7 @@ void CleanupGear() {
     for (uint i = 0; i < items.length(); ++i) {
         int id = items[i];
         ScriptParams@ params = ReadObjectFromID(id).GetScriptParams();
-        if (params.HasParam("Survival Recall Slot") || !(params.HasParam("Survival Weapon") || params.HasParam("Campaign Weapon Owner"))) continue;
+        if (params.HasParam("Progression Issued To Slot") || !(params.HasParam("Survival Weapon") || params.HasParam("Campaign Weapon Owner"))) continue;
         const string stamp = "Survival Ground Battery";
         if (ReadItemID(id).HeldByWhom() >= 0 || ReadItemID(id).StuckInWhom() >= 0) {
             if (params.HasParam(stamp)) params.Remove(stamp);
@@ -629,7 +663,10 @@ void StartBattery(const array<PlayerState> &in seats) {
     Online_CaptureEnemyDifficulty(false);
     teams = RosterTeams(seats);
     for (uint i = 0; i < teams.length(); ++i) ScoreFor(teams[i]);
-    for (uint i = 0; i < scores.length(); ++i) scores[i].peak_members = 0;
+    for (uint i = 0; i < scores.length(); ++i) {
+        scores[i].peak_members = scores[i].launched = scores[i].last_tick_second = 0;
+        scores[i].delay = 0;
+    }
     eliminated.resize(0);
     waves.resize(0);
     launched = 0;
@@ -670,8 +707,15 @@ void Publish() {
         row["team"] = JSONValue(scores[i].team);
         row["waves"] = JSONValue(scores[i].waves);
         row["kills"] = JSONValue(scores[i].kills);
+        int foes = 0;
+        for (uint w = 0; w < waves.length(); ++w)
+            for (uint r = 0; r < waves[w].remaining.length(); ++r)
+                if (waves[w].remaining[r].team == scores[i].team) ++foes;
+        row["enemies"] = JSONValue(foes);
         if (phase == fighting && the_time - scores[i].last_contact >= 45.0f) s["searching"].append(JSONValue(scores[i].team));
         row["idle_seconds"] = JSONValue(max(0.0f, the_time - scores[i].last_contact));
+        row["launched"] = JSONValue(scores[i].launched);
+        row["delay"] = JSONValue(scores[i].delay);
         row["peak_members"] = JSONValue(scores[i].peak_members);
         s["scores"].append(row);
     }
@@ -717,7 +761,7 @@ bool Restore(JSONValue s, const array<PlayerState> &in seats) {
     phase = Phase(s["phase"].asInt());
     revival_due = s["revive_after_shop"].isBool() ? s["revive_after_shop"].asBool() :
                   phase == resting || phase == preparing;
-    int max_wait = phase == resting ? int(battery_break) + max(0, ProgressionSurvivalShopSeconds()) : int(wave_interval);
+    int max_wait = phase == resting ? int(battery_break) + max(0, ProgressionSurvivalShopSeconds()) : int(WaveInterval(max_wave_fighters));
     if (phase == victory) max_wait = victory_countdown;
     due = the_time + min(max_wait, max(0, s["wait"].asInt()));
     teams = ReadNumbers(s["teams"]); eliminated = ReadNumbers(s["eliminated"]);
@@ -732,12 +776,16 @@ bool Restore(JSONValue s, const array<PlayerState> &in seats) {
     }
     awaiting_deployment = phase == preparing && s["deploying"].isBool() && s["deploying"].asBool();
     scores.resize(0);
+    // Older saves stored only the single wave counter and its shared deadline.
+    for (uint i = 0; i < teams.length(); ++i) ScoreFor(teams[i]).launched = launched;
     if (s["scores"].isArray()) {
         for (uint i = 0; i < s["scores"].size(); ++i) {
             JSONValue row = s["scores"][int(i)];
             int team = row["team"].asInt();
             if (team <= 0 || team > 4096) continue;
             TeamScore@ score = ScoreFor(team);
+            score.launched = row["launched"].isInt() ? min(launched,max(0,row["launched"].asInt())) : launched;
+            score.delay = min(WaveInterval(max_wave_fighters), max(0.0f,row["delay"].asFloat()));
             score.last_contact = the_time - min(45.0f, max(0.0f, row["idle_seconds"].asFloat()));
             score.waves = max(0, row["waves"].asInt());
             score.kills = max(0, row["kills"].asInt());
@@ -760,7 +808,7 @@ bool Restore(JSONValue s, const array<PlayerState> &in seats) {
                 pair[2].asInt() >= 0 && pair[2].asInt() < int(actors.length()) &&
                 pair[3].asInt() >= -1 && pair[3].asInt() < int(weapons.length())) {
                 r.kind = pair[2].asInt(); r.weapon = pair[3].asInt();
-                if (pair.size() >= 5 && pair[4].isInt()) r.upgrades = max(0, min(0xfffff, pair[4].asInt()));
+                if (pair.size() >= 5 && pair[4].isInt()) r.upgrades = max(0, min(0xfffffff, pair[4].asInt()));
             } else {
                 r.kind = LegacySpecies(w.number, r.slot);
                 r.weapon = LegacyWeapon(w.number, r.slot, r.kind);
@@ -839,9 +887,13 @@ void Fight(const array<PlayerState> &in seats) {
     array<int> present = RosterTeams(seats);
     // Newly joined teams enter with the next wave. Keep eliminated teams in
     // the original roster so switching seats cannot re-enter this battery.
-    if (launched < wave_count) for (uint i = 0; i < present.length(); ++i)
+    int entry_wave = LowestLaunched();
+    if (entry_wave < wave_count) for (uint i = 0; i < present.length(); ++i)
         if (teams.find(present[i]) < 0 && Members(seats, present[i], true).length() > 0) {
-            teams.insertLast(present[i]); ScoreFor(present[i]); changed = true;
+            teams.insertLast(present[i]);
+            ScoreFor(present[i]).launched = entry_wave;
+            ScoreFor(present[i]).delay = 0;
+            changed = true;
         }
     for (uint i = 0; i < teams.length(); ++i)
         if (eliminated.find(teams[i]) < 0 && Members(seats, teams[i], true).length() == 0) {
@@ -852,6 +904,23 @@ void Fight(const array<PlayerState> &in seats) {
         BeginDefeat();
         return;
     }
+    float next_delay = 1e20f;
+    for (uint i = 0; i < teams.length(); ++i) {
+        int team = teams[i];
+        TeamScore@ score = ScoreFor(team);
+        if (eliminated.find(team) >= 0 || score.launched >= wave_count) continue;
+        if (the_time >= due + score.delay) {
+            LaunchTeam(team, Members(seats, team, true).length());
+            changed = true;
+        }
+        if (score.launched < wave_count) next_delay = min(next_delay, score.delay);
+    }
+    if (next_delay < 1e20f && next_delay != 0) {
+        due += next_delay;
+        for (uint i = 0; i < scores.length(); ++i)
+            scores[i].delay = max(0.0f, scores[i].delay - next_delay);
+    }
+    int lowest = LowestLaunched();
     int spawn_budget = 3;
     bool built_actor = false;  // a short countdown or a new seat can leave some bodies unprepared
     for (int i = int(waves.length()) - 1; i >= 0; --i) {
@@ -903,7 +972,7 @@ void Fight(const array<PlayerState> &in seats) {
                 }
             }
         }
-        if (w.remaining.length() == 0) {
+        if (w.remaining.length() == 0 && lowest >= w.number) {
             array<int> winners = Winners(seats, w.teams);
             if (winners.length() > 0) {
                 string key = WaveKey(w.number);
@@ -912,7 +981,7 @@ void Fight(const array<PlayerState> &in seats) {
             waves.removeAt(i); changed = true;
         }
     }
-    if (launched == wave_count && waves.length() == 0) {
+    if (lowest == wave_count && waves.length() == 0) {
         Online_ChallengeCompletion(BatteryKey());
         array<int> survivors = Winners(seats, teams);
         for (uint i = 0; i < seats.length(); ++i)
@@ -920,8 +989,6 @@ void Fight(const array<PlayerState> &in seats) {
         phase = victory; due = the_time + victory_countdown;
         level.SendMessage("ohl survival battery_complete");
         changed = true;
-    } else if (launched < wave_count && the_time >= due) {
-        Launch(seats); changed = true;
     }
     if (changed || the_time >= next_publish) Publish();
     if (phase == victory) SessionAutosave();
@@ -963,19 +1030,21 @@ void Update(int is_paused) {
         JSON json; json.parseString(SessionGetModData(mod_id));
         if (!Restore(json.getRoot(), seats)) {
             ProgressionArenaLoadouts();
-            StartBattery(seats); Publish();
+            StartBattery(seats); Publish(); SessionAutosave();
         } else if (phase == defeated || phase == results) {
             SessionFinishSurvivalRun();
         }
     }
-    bool intermission = phase == victory || phase == resting || phase == preparing;
+    // A team can clear its attackers before the next overlapping wave spawns.
+    // Its idle fighters may scavenge throughout the battery as well as during breaks.
+    bool can_scavenge = phase != defeated && phase != results && !ProgressionShopOpen();
     for (uint i = 0; i < seats.length(); ++i) {
         if (!seats[i].is_bot || !MovementObjectExists(seats[i].avatar_id)) continue;
         MovementObject@ bot = ReadCharacterID(seats[i].avatar_id);
-        if (bot.HasVar("survival_intermission")) bot.SetBoolVar("survival_intermission", intermission);
+        if (bot.HasVar("survival_intermission")) bot.SetBoolVar("survival_intermission", can_scavenge);
     }
     ReviveAfterShop(seats);
-    if (the_time + 0.2f < due) PrepareNextWave(seats);
+    if (phase == fighting || the_time + 0.2f < due) PrepareNextWave(seats);
     if (phase == fighting) { Fight(seats); CountdownTick(); return; }
     if (phase == preparing || phase == victory || phase == resting) {
         if (HasSurvivor(seats)) awaiting_deployment = false;
@@ -1009,13 +1078,13 @@ void Update(int is_paused) {
             if (winning_slots.find(int(seats[i].id)) >= 0 && MovementObjectExists(seats[i].avatar_id))
                 winners.insertLast(seats[i].avatar_id);
         ProgressionSurvivalClear(battery, 0, winners);
+        Online_RecallSurvivalWeapons();
         if (ProgressionBeginShop(false)) {
-            Online_RecallSurvivalWeapons();
             due += max(0, ProgressionSurvivalShopSeconds());
         }
         Publish(); SessionAutosave();
     } else if (phase == resting) {
-        ++battery; StartBattery(seats); Publish();
+        ++battery; StartBattery(seats); Publish(); SessionAutosave();
     } else if (phase == defeated) {
         for (uint i = 0; i < waves.length(); ++i)
             for (uint j = 0; j < waves[i].remaining.length(); ++j) {
@@ -1032,7 +1101,15 @@ void Update(int is_paused) {
 
 void ReceiveMessage(string msg) {
     if (msg == "ohl survival battery_complete") PlaySoundGroup("Data/Sounds/versus/fight_win2.xml");
-    if (msg == "ohl survival countdown 3" || msg == "ohl survival countdown 2" || msg == "ohl survival countdown 1") {
+    if (msg.findFirst("ohl survival countdown ") == 0) {
+        array<string>@ words = msg.split(" ");
+        if (words.length() > 4) {
+            array<LobbyPlayer>@ roster = LobbyPlayers();
+            bool local = false;
+            for (uint i = 0; i < roster.length(); ++i)
+                if (roster[i].local && !roster[i].bot && words.find(4, "" + roster[i].team) >= 0) local = true;
+            if (!local) return;
+        }
         int sound = PlaySound("Data/Sounds/lugaru/consolesuccess.ogg");
         SetSoundGain(sound, 0.4f);
         SetSoundPitch(sound, 1.75f);
@@ -1122,8 +1199,18 @@ void UpdateStatusText() {
         if (!json.parseString(snapshot)) return;
         hud_state = json.getRoot();
         hud_snapshot = snapshot;
-        SetScoreboardObjective("Battery " + hud_state["battery"].asInt() + "    Wave " +
-                               hud_state["launched"].asInt() + "/" + hud_state["wave_count"].asInt());
+        string objective = "Battery " + hud_state["battery"].asInt();
+        int highest = hud_state["launched"].asInt(), lowest = highest;
+        JSONValue rows = hud_state["scores"];
+        array<int> active = ReadNumbers(hud_state["teams"]), out_teams = ReadNumbers(hud_state["eliminated"]);
+        for (uint i = 0; i < rows.size(); ++i) {
+            JSONValue row = rows[int(i)];
+            int team = row["team"].asInt();
+            if (row["launched"].isInt() && active.find(team) >= 0 && out_teams.find(team) < 0)
+                lowest = min(lowest, row["launched"].asInt());
+        }
+        objective += lowest == highest ? "    Wave " + highest : "    Waves " + lowest + "-" + highest;
+        SetScoreboardObjective(objective + "/" + hud_state["wave_count"].asInt());
         hud_due = the_time + hud_state["wait"].asInt();
     }
     if (!hud_state["battery"].isInt()) return;
@@ -1133,9 +1220,28 @@ void UpdateStatusText() {
     string line = "Battery " + hud_state["battery"].asInt();
     if (stage == preparing) line += "   Starts in " + secs + "s";
     if (stage == fighting) {
-        int wave = hud_state["launched"].asInt(), total = hud_state["wave_count"].asInt();
-        line += "   Wave " + wave + "/" + total + "\nEnemies " + hud_state["enemies"].asInt();
-        if (wave < total) line += "   Next wave in " + secs + "s";
+        int total = hud_state["wave_count"].asInt();
+        array<int> local_teams;
+        array<LobbyPlayer>@ roster = LobbyPlayers();
+        for (uint i = 0; i < roster.length(); ++i)
+            if (roster[i].local && !roster[i].bot && local_teams.find(roster[i].team) < 0)
+                local_teams.insertLast(roster[i].team);
+        JSONValue rows = hud_state["scores"];
+        array<int> out_teams = ReadNumbers(hud_state["eliminated"]);
+        for (uint i = 0; i < rows.size(); ++i) {
+            JSONValue row = rows[int(i)];
+            int team = row["team"].asInt();
+            if (local_teams.find(team) < 0) continue;
+            if (local_teams.length() > 1) line += "\nTeam " + team;
+            if (out_teams.find(team) >= 0) { line += "   Eliminated"; continue; }
+            int wave = row["launched"].isInt() ? row["launched"].asInt() : hud_state["launched"].asInt();
+            line += "   Wave " + wave + "/" + total;
+            if (local_teams.length() == 1) line += "\nEnemies " + row["enemies"].asInt();
+            if (wave < total) {
+                float next = Online_IsHosting() ? due + ScoreFor(team).delay : hud_due + row["delay"].asFloat();
+                line += "   Next wave in " + max(0, int(ceil(next - the_time))) + "s";
+            }
+        }
     }
     if (stage == resting) line += ProgressionShopOpen() && ProgressionSurvivalShopSeconds() < 0 ?
         "   Choose upgrades" : "   Next battery in " + (secs + deployment_seconds) + "s";
@@ -1151,10 +1257,15 @@ void UpdateStatusText() {
     if (line != status_text) {
         status_text = line;
         TextCanvasTexture@ canvas = level.GetTextElement(text_id);
+        array<string>@ rows = line.split("\n");
+        int height = max(80, 14 + 30 * int(rows.length()));
+        if (height != status_canvas_height) {
+            canvas.Create(512,height);
+            status_canvas_height = height;
+        }
         canvas.ClearTextCanvas();
         TextStyle style; style.font_face_id = GetFontFaceID("Data/Fonts/Lato-Regular.ttf", 26);
         canvas.SetPenColor(255,255,255,255);
-        array<string>@ rows = line.split("\n");
         status_width = 0;
         status_height = 14.0f + 30.0f * rows.length();
         for (uint i = 0; i < rows.length(); ++i) {
@@ -1196,5 +1307,5 @@ void DrawGUI() {
     HUDImage@ image = hud.AddImage();
     image.SetImageFromText(level.GetTextElement(text_id));
     image.scale = vec3(placement.y, placement.y, 1);
-    image.position = vec3(placement.x, top - 80 * placement.y, 4);
+    image.position = vec3(placement.x, top - status_canvas_height * placement.y, 4);
 }

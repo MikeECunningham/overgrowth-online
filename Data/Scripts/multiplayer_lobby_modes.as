@@ -176,6 +176,14 @@ void LobbyReadModes() {
         mode.maps = freeplay.maps;
         lobby_modes.insertLast(mode);
     }
+    if(ModSessionFeature("ctf")) {
+        LobbyModeChoice@ mode = LobbyModeChoice();
+        mode.id = "ctf";
+        mode.title = "Capture the Flag";
+        mode.thumbnail = "Data/Images/ctf.jpg";
+        mode.maps = freeplay.maps;
+        lobby_modes.insertLast(mode);
+    }
     lobby_modes.insertLast(freeplay);
     lobby_modes.insertLast(build);
 }

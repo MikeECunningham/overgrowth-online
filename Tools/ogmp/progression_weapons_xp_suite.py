@@ -207,6 +207,9 @@ def progression_weapons_xp(ctx):
     assert not view(host,guest_player)["owned_rat_machete"]
     for key in ("staff", "broadsword", "dog_knife", "bone_health", "armor_3"):
         action(host, host_player, "buy", key)
+    # The issued broadsword is the resale/physics fixture below. Purchases now
+    # keep earlier socket assignments until the player chooses a replacement.
+    action(host, host_player, "equip", "broadsword")
     action(guest, guest_player, "buy", "flesh_health")
     wait(lambda: view(host, host_player)["stats"]["bone_health_rank"] == 1 and
          view(guest, guest_player)["stats"]["flesh_health_rank"] == 1, "each readout shows its own upgrades")
@@ -296,8 +299,14 @@ def progression_weapons_xp(ctx):
     _code(host, f'array<int> winners={{{avatar(host_player)}}};'
           'for(int k=0;k<100;++k){ProgressionArenaWin(winners,false);ProgressionResetAttempt();}'
           'ProgressionBeginShop(false);')
+    # This synthetic mid-round shop can open while the Arena starter still
+    # occupies a hand. Release it before equipping the two-handed staff.
+    for row in view(host, host_player)["inventory"]:
+        if row.get("sell_key"):
+            action(host, host_player, "sell", row["sell_key"])
     action(host,host_player,"buy","broadsword")
     action(host,host_player,"buy","staff")
+    action(host,host_player,"equip","staff")
     ready()
     wait(lambda: all("staffbasic.xml" in files(host_player, peer) for peer in peers),
          "new Arena purchases equip on both peers")
@@ -333,9 +342,11 @@ def progression_weapons_xp(ctx):
         wait(continued, "round camera leads directly to the next intro")
         wait(lambda: phase() == 2, "next round starts without Ready")
 
+    arena_code('spot_weapons={"Data/Items/DogWeapons/DogKnife.xml"};')
     knock_guest()
     next_round_without_shop()
-    assert "staffbasic.xml" in files(host_player), "ordinary round keeps selected staff"
+    wait(lambda: all({"staffbasic.xml", "dogknife.xml"} <= files(host_player, peer) for peer in peers),
+         "ordinary round equips the staff and keeps the supplied dagger on a belt")
     arena_code('max_points=1;')
     knock_guest()
     wait(lambda: phase() == 4, "winning round enters match winner camera")

@@ -39,7 +39,7 @@ class Timer {
     float target_time_scale;
     float time_scale;
     float timestep;
-    float timestep_error;
+    float timestep_error = 0.0f;
     float game_time;
     float wall_time;
     uint32_t wall_ticks;
@@ -53,7 +53,7 @@ class Timer {
     void UpdateWallTime();
     void Update();
     void SetStepFrequency(int sims);
-    int GetStepsNeeded();
+    int GetStepsNeeded(uint32_t tick);
     void ReportFrameForFPSCount();
     int GetFramesPerSecond();
     float GetFrameTime();
@@ -72,6 +72,7 @@ class Timer {
 
    private:
     uint32_t last_tick;
+    double substep_millis = 0.0; // Milliseconds scaled by the simulation rate, modulo 1000.
     static const int NUM_AVERAGED_FRAMES = 30;
     uint64_t frame[NUM_AVERAGED_FRAMES];
     std::vector<TimedSlowMotionLayer> timed_slow_motion_layers;

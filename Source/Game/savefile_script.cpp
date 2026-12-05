@@ -27,6 +27,7 @@
 #include <Scripting/angelscript/ascontext.h>
 
 #include <Game/savefile.h>
+#include <Online/online.h>
 
 #include <angelscript.h>
 
@@ -51,7 +52,17 @@ static CScriptArray* AS_GetArray(SavedLevel* save_file, const std::string& key) 
     return array;
 }
 
+// Stock campaigns also keep a separate, script-visible campaign history.
+// Honour scripts share a memory-only copy across level changes in the run.
+static SaveFile honour_campaign_save;
+void BeginHonourCampaignSave(const SaveFile& original) {
+    honour_campaign_save = original;
+    honour_campaign_save.SetWriteFile("");
+}
+
 void AttachSaveFile(ASContext* ctx, SaveFile* save_file) {
+    const auto* online = Online::Instance();
+    if (online->LobbyHonourMode() && !online->LobbyWaiting()) save_file = &honour_campaign_save;
     local_ctx = ctx;
     ctx->RegisterObjectType("SavedLevel", 0, asOBJ_REF | asOBJ_NOCOUNT);
     ctx->RegisterObjectMethod(

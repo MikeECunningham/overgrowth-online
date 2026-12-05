@@ -11,7 +11,7 @@ from .newcampaign_local_suite import _ready
 from .scenarios import script_errors
 
 
-def bot_escort_stealth(ctx):
+def bot_escort_stealth(ctx, pvp=False):
     host = ctx.instance("escort_host", width=640, height=360,
                         keys={**RENDER_KEYS, "mp_port": "27994", "player_invincible": "true"})
     guest = ctx.instance("escort_guest", width=640, height=360,
@@ -61,7 +61,8 @@ def bot_escort_stealth(ctx):
     # A challenge map would open its victory menu when the test removes the
     # last enemy, consuming the guest's crouch input during disengagement.
     code(host, 'LobbyBeginHost();LobbyAddBot();LobbyAddBot();'
-         'LobbySetSelection("sandbox","","Data/Levels/fight_test.xml",false);LobbySetForceTeams(true);', "menu")
+         'LobbySetSelection("sandbox","","Data/Levels/fight_test.xml",false);'
+         f'LobbySetAIStyle({3 if pvp else 2});LobbySetForceTeams(true);', "menu")
     guest.bridge.call("connect", ip="127.0.0.1:27994")
     wait(lambda: len(rows()) == len(rows(guest)) == 4, "two humans and two escort bots")
     for player in rows():
@@ -91,6 +92,17 @@ def bot_escort_stealth(ctx):
          "invincible=true;SetGoal(_patrol);", enemy)
     wait(lambda: enemy_actor().get("enabled", True), "ordinary NPC fixture is alive")
     assert not enemy_actor().get("lobby_escort_bot", False), "ordinary NPC gained a roster escort marker"
+
+    if pvp:
+        # The other bot sees the enemy. The guard receives the report on an
+        # empty personal scan and records it without choosing an attack target.
+        from .mode_settings_suite import _probe
+        guard = avatar(guest_bot)["id"]
+        scout = avatar(next(p for p in bot_players if p != guest_bot))["id"]
+        code(host, f'array<int> sight={{{enemy}}};SelectPvPFocus(sight);', scout)
+        code(host, 'array<int> empty;SelectPvPFocus(empty);', guard)
+        assert _probe(host, f'lobby_pvp_ai && LobbyEscortHoldFire() && situation.KnowsAbout({enemy})'
+                            ' && pvp_focus==-1 && goal==_escort', guard) == "true"
 
     # A perception notice alone must not turn an idle friendly escort into an
     # attacker. The hostile remains unaware of the human throughout this check.
@@ -175,7 +187,7 @@ def survival_bot_defense(ctx):
     host = ctx.instance("surviving_bot", width=640, height=360, keys={**RENDER_KEYS, "mp_port": "27996"})
     bridge = host.bridge
     _code(host, f'LobbyBeginHost();LobbyAddBot();LobbySetSelection("survival","","{SANDBOX_MAP}",false);'
-          'LobbySetModeSetting("survival_seed",496646845);LobbyStart();')
+          'LobbySetAIStyle(2);LobbySetModeSetting("survival_seed",496646845);LobbyStart();')
     _ready(host, SANDBOX_MAP)
     bot = next(p["avatar_id"] for p in _rows(host) if p["bot"])
     hero = bridge.me()["id"]

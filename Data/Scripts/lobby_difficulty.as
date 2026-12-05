@@ -33,7 +33,8 @@ void DrawLobbyDifficultyForm(float scale) {
     vec2 size(min(920.0f * scale, sw - 40.0f), sh - 64.0f);
     bool scaling = LobbyScalingDifficulty();
     ImGui_PushStyleColor(ImGuiCol_WindowBg, vec4(0.02f, 0.02f, 0.02f, 0.98f));
-    LobbyForm(scaling ? "Scaling difficulty" : "Traditional difficulty", vec2((sw - size.x) * 0.5f, 32.0f), size, scale);
+    LobbyForm("##lobby_difficulty", vec2((sw - size.x) * 0.5f, 32.0f), size, scale, false);
+    MPHeading(scaling ? "Scaling difficulty" : "Traditional difficulty");
     if(lobby_difficulty_focus) { ImGui_SetWindowFocus(); lobby_difficulty_focus = false; }
     bool edit = LobbyIsHost() && !LobbyMigrationBusy();
     ImGui_BeginDisabled(!edit);

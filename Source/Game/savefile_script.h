@@ -26,4 +26,5 @@
 class ASContext;
 class SaveFile;
 
+void BeginHonourCampaignSave(const SaveFile& original);
 void AttachSaveFile(ASContext* ctx, SaveFile* save_file);

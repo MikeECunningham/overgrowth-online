@@ -199,6 +199,11 @@ Survival, and otherwise falls back to Lobby when the mode has no default.
 The host can also choose Casual, Hardcore or Expert directly. Purchased AI
 training raises the bot from its current tier. Reassigning its slot to a human
 keeps the training for when a bot next occupies that slot.
+**Lobby bot AI style** controls teamwork independently of that training. Its
+default **Mode** selects PvP for Campaign, Survival, Deathmatch and Capture
+the Flag. Other modes use PvE. Each bot slot can follow the lobby, follow the
+mode directly, or use an explicit PvE or PvP style. Saved lobbies retain both
+the lobby choice and each slot’s override.
 
 The multiplayer upgrade timer can
 advance everyone after 10, 15, 30, 60 or 120 seconds.
@@ -217,7 +222,9 @@ Race upgrades and recruitment are in the Characters section.
 
 Each stat card shows the gain for its next rank. The gain decreases linearly
 from the first rank through rank 20. Every later rank gives the same gain as
-rank 20, while purchase prices continue to rise.
+rank 20, while purchase prices continue to rise. Throw distance starts at +3.5% and
+tapers to +1% per rank. It extends both target acquisition and ballistic reach.
+Throw speed starts at +2.5% and tapers to +0.75% per rank. Both use the regular stat prices.
 
 | Purchase | XP | Effect |
 | --- | ---: | --- |
@@ -231,10 +238,10 @@ rank 20, while purchase prices continue to rise.
 | Chitin | 160–600 | Second limb guard or first chest, back or head piece |
 | Dog armor | 240–900 | Upgrades any Chitin slot |
 | Therium grey | 400–1,500 | Upgrades any Dog armor slot |
-| Daggers and throwing knives | 250 | Separate offhand toggle |
-| Sticks and scabbards, tools and torches, staves, machetes and hatchets | 600, 650, 750, 850 | Select one main-hand category |
-| Hammers | 1,320 | Select one main-hand category |
-| Spears, glaives, swords, rapiers and broadswords | 1,500 | Select one main-hand category |
+| Daggers and throwing knives | 250 | Hands or belt sockets |
+| Sticks and scabbards, tools and torches, staves, machetes and hatchets | 600, 650, 750, 850 | Assign to a compatible hand or belt socket |
+| Hammers | 1,320 | Assign to a compatible hand or belt socket |
+| Spears, glaives, swords, rapiers and broadswords | 1,500 | Assign to a compatible hand or belt socket |
 | Recruit | 2,400 for the team's first | Starts at Casual AI. Subsequent recruits cost 2.25× the preceding price |
 | Train a bot | 1,800, 3,400, then 8,600 | Hardcore, Expert, then Nightmare. Nightmare earns XP and buys its lowest stat ranks at each shop |
 
@@ -245,12 +252,23 @@ tier, even when a teammate chooses to wear a lower tier. Companions keep a
 separate selection. Save cards preserve the owned range and equipped race for
 each unit.
 
-Weapon unlocks belong to the recipient for the session. Their selected loadout
-returns on the next deployment, including checkpoint retries. Weapons that
-support a sheath prefer the hip. A long weapon with no sheath uses a free hand.
-An equipped large weapon replaces the campaign or Arena's supplied large
-weapon. An equipped dagger adds to one supplied dagger when no large weapon
-is selected. Selecting both a large weapon and a dagger gives exactly that pair.
+Each fighter has four equipment dropdowns for their hands and belt. A dropdown
+lists one entry per compatible, unassigned weapon category. In shared play the
+available copies belong to the team. Choose **None** or right-click a dropdown
+to free the assignment. Beside each dropdown, the carried-item button shows
+what is actually in that socket, including the supporting grip of a two-handed
+weapon. Clicking a priced item sells it for half its shop price.
+
+New purchases prefer a free belt socket on weapons with a sheath, or a free
+hand on long weapons. Campaign and Arena apply the assigned loadout on deployment.
+A selected large weapon replaces the supplied large weapon. A selected dagger
+can supplement one supplied dagger. Changing a belt assignment during play
+preserves a weapon acquired in the field.
+
+Survival fighters drop held and sheathed weapons on defeat. At the battery
+break, available purchased weapons return to their assigned fighters. A
+surviving carrier keeps a captured weapon. Unpurchased drops stay on the floor,
+and a Survival save records where the party left its loot.
 
 Both HUD readouts start disabled. Turn them on in Settings → Game. The stats column shows each player’s armor. The green bar shows banked XP as a share of the projected final balance, which includes the estimated reward from remaining enemies. The purple bar shows pending XP against the estimated reward for the current encounter. Both bars display the actual balance for the player or shared team.
 
@@ -298,7 +316,7 @@ item XML and thumbnail paths.
 </WeaponCategories>
 ```
 
-Choose `main` or `off` for the loadout slot. Price families are `dagger`,
+Choose `main` or `off` for the shop grouping and automatic placement preference. Price families are `dagger`,
 `stick`, `tool`, `machete`, `staff`, `spear`, `sword`, `hammer` and
 `broadsword`. Category rarity colors the shop unlock. Skin rarity ranges
 from 0 (common) to 4 (legendary) and determines the cosmetic roll weight.

@@ -3,5 +3,5 @@
 
 namespace SurvivalEquipment {
 void RecallDroppedWeapons();
-void ReceiveRecall(int character, int weapon);
+void DropWeapons(int character);
 }

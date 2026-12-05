@@ -939,7 +939,8 @@ void DebugDrawRibbon::Draw() {
     Shaders *shaders = Shaders::Instance();
     Camera *cam = ActiveCameras::Get();
 
-    int shader_id = shaders->returnProgram("3d_color #COLOR_ATTRIB #FIRE");
+    const bool fire = !(flags & _DD_COLOR);
+    int shader_id = shaders->returnProgram(fire ? "3d_color #COLOR_ATTRIB #FIRE" : "3d_color #COLOR_ATTRIB #SOFT_RIBBON #NO_VELOCITY_BUF");
     shaders->setProgram(shader_id);
 
     shaders->SetUniformMat4("mvp", cam->GetProjMatrix() * cam->GetViewMatrix());
@@ -963,30 +964,37 @@ void DebugDrawRibbon::Draw() {
         } else {
             temp_right = normalize(right[i] + right[i - 1]);
         }
-        ribbon_points[i].color[3] = 0.0f;
+        // Fire encodes its transverse texture coordinate in alpha. World-space
+        // color ribbons instead retain each endpoint's actual opacity.
+        vec4 color = ribbon_points[i].color;
+        if (fire) color[3] = 0.0f;
         for (int j = 0; j < 4; ++j) {
-            data[index++] = ribbon_points[i].color[j];
+            data[index++] = color[j];
         }
         for (int j = 0; j < 3; ++j) {
             data[index++] = ribbon_points[i].pos[j] + temp_right[j] * ribbon_points[i].width;
         }
-        ribbon_points[i].color[3] = 1.0f;
+        if (fire) color[3] = 1.0f;
         for (int j = 0; j < 4; ++j) {
-            data[index++] = ribbon_points[i].color[j];
+            data[index++] = color[j];
         }
         for (int j = 0; j < 3; ++j) {
             data[index++] = ribbon_points[i].pos[j] - temp_right[j] * ribbon_points[i].width;
         }
     }
 
-    vec2 viewport_dims;
-    for (int i = 0; i < 2; ++i) {
-        viewport_dims[i] = (float)Graphics::Instance()->viewport_dim[i + 2];
+    if (fire) {
+        vec2 viewport_dims;
+        for (int i = 0; i < 2; ++i) {
+            viewport_dims[i] = (float)Graphics::Instance()->viewport_dim[i + 2];
+        }
+        shaders->SetUniformVec2("viewport_dims", viewport_dims);
+        shaders->SetUniformVec3("cam_pos", cam->GetPos());
+        shaders->SetUniformFloat("time", game_timer.GetRenderTime());
+        Textures::Instance()->bindTexture(Graphics::Instance()->screen_depth_tex, 5);
+    } else {
+        shaders->SetUniformFloat("opacity", 1.0f);
     }
-    shaders->SetUniformVec2("viewport_dims", viewport_dims);
-    shaders->SetUniformVec3("cam_pos", cam->GetPos());
-    shaders->SetUniformFloat("time", game_timer.GetRenderTime());
-    Textures::Instance()->bindTexture(Graphics::Instance()->screen_depth_tex, 5);
 
     static VBORingContainer data_vbo(V_MIBIBYTE, kVBODynamic | kVBOFloat | kVBOFrame);
     data_vbo.Fill(data.size() * sizeof(GLfloat), &data[0]);

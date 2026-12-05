@@ -303,12 +303,17 @@ def mode_settings_lobby(ctx):
             assert 0 <= x1 < x2 <= 800 and 0 <= y1 < y2 <= 600, window
     for inst in (host, guest):
         _code(inst, 'lobby_difficulty_open=true;lobby_difficulty_focus=true;')
-    wait(lambda: all(any(w["name"] == "Scaling difficulty" for w in i.bridge.call("ui_state")["windows"])
+    wait(lambda: all(any(w["name"] == "##lobby_difficulty" for w in i.bridge.call("ui_state")["windows"])
                      for i in (host, guest)), "dedicated Scaling submenu opens for host and read-only guest")
     for inst, width, height in ((host, 1280, 720), (guest, 800, 600)):
-        modal = next(w for w in inst.bridge.call("ui_state")["windows"] if w["name"] == "Scaling difficulty")
+        modal = next(w for w in inst.bridge.call("ui_state")["windows"] if w["name"] == "##lobby_difficulty")
         x1, y1, x2, y2 = modal["rect"]
         assert 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height, modal
+    for scaling in ("false", "true"):
+        _code(host, f'SetConfigValueBool("difficulty_scaling",{scaling});')
+        wait(lambda: _probe(host, "LobbyScalingDifficulty()") == scaling and
+             host.bridge.call("ui_state")["nav_window"] == "##lobby_difficulty",
+             "difficulty panel keeps focus across mode changes")
     assert _probe(host, '""+GetConfigValueOptions("difficulty_preset").length()') == "3"
     ctx.shot(host, "arena_mode_settings_wide")
     ctx.shot(guest, "arena_mode_settings_narrow")

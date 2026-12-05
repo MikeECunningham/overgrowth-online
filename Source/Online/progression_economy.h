@@ -23,11 +23,14 @@ struct RankGains {
     }
 };
 constexpr RankGains kDurabilityGain{.16, .04}, kDamageGain{.12, .03}, kSpeedGain{.06, .015};
+constexpr RankGains kThrowDistanceGain{.035, .01}, kThrowSpeedGain{.025, .0075};
 constexpr RankGains kStealthGain{.07, .0025}, kLuckGain{.04, .01};
 
 inline float DurabilityMultiplier(int rank) { return static_cast<float>(1.0 + kDurabilityGain.Total(rank)); }
 inline float DamageMultiplier(int rank) { return static_cast<float>(1.0 + kDamageGain.Total(rank)); }
 inline float FallDamageMultiplier(int rank) { return 1.0f / DamageMultiplier(rank); }
+inline float ThrowDistanceMultiplier(int rank) { return static_cast<float>(1.0 + kThrowDistanceGain.Total(rank)); }
+inline float ThrowSpeedMultiplier(int rank) { return static_cast<float>(1.0 + kThrowSpeedGain.Total(rank)); }
 inline float SpeedMultiplier(int rank) { return static_cast<float>(1.0 + kSpeedGain.Total(rank)); }
 inline float StealthRangeMultiplier(int rank) { return static_cast<float>(std::max(0.0, 1.0 - kStealthGain.Total(rank))); }
 inline int StatPrice(int rank, double base, double linear, double quadratic) {

@@ -40,6 +40,7 @@ JumpInfo jump_info;
 LedgeInfo ledge_info;
 
 bool omniscient = false;
+bool lobby_pvp_ai = false;
 bool left_handed = true;
 bool dialogue_control = false;
 // Native co-op cutscenes hold extra humans without changing their health,
@@ -243,6 +244,8 @@ float p_ear_size;
 // Campaign scaling stays separate from authored stats. Health remains in its
 // normal 0..1 range; vitality changes damage received without healing an actor
 // when another player joins, or when difficulty is changed during a fight.
+int progression_throw_distance = 0, progression_throw_speed = 0;
+float scaling_throw_distance = 1.0f, scaling_throw_speed = 1.0f;
 int progression_health = 0, progression_flesh_health = 0, progression_damage = 0, progression_fall_resistance = 0, progression_speed = 0;
 int progression_stealth_passive = 0, progression_stealth_active = 0;
 int progression_ai = -1;
@@ -668,6 +671,7 @@ int sheathe_layer_id = -1;
 float _pick_up_range = 2.0f;
 
 vec3 old_cam_pos;
+bool has_camera_history = false;
 float target_rotation = 0.0f;
 float target_rotation2 = 0.0f;
 float cam_rotation = 0.0f;
@@ -6545,8 +6549,11 @@ void SetKnockedOut(int val) {
     if(val != _awake && knocked_out == _awake) {
         if(progression_wounds.size() > 0) FlushWoundXP(progression_wounds[0]);
         int attacker = progression_bleed_defeater >= 0 ? progression_bleed_defeater : attacked_by_id;
-        RecordScoreDefeat();
+        bool competitive = CompetitiveRoundLive();
+        int credited = RecordScoreDefeat();
+        if(competitive) attacker = credited;
         ProgressionReportHit(this_mo.GetID(), attacker, 0.0f, true);
+        Online_DropSurvivalWeapons(this_mo.GetID());
         progression_bleed_defeater = -1;
         knocked_out_time = the_time;
     }
@@ -6713,7 +6720,8 @@ void ReceiveMessage(string msg) {
         token_iter.FindNextToken(msg);
         token = token_iter.GetToken(msg);
 
-        if(token == "true") {
+        // Scripted guard awareness must not seed a lobby bot's team sight reports.
+        if(token == "true" && !lobby_pvp_ai) {
             omniscient = true;
             int num_chars = GetNumCharacters();
 
@@ -6726,7 +6734,7 @@ void ReceiveMessage(string msg) {
                      }
                  }
              }
-        } else if(token == "false") {
+        } else if(token == "false" || token == "true") {
             omniscient = false;
         }
     } else if(token == "set_head_target") {  // params: vec3 pos, float control
@@ -7030,7 +7038,7 @@ void TakeDamage(float how_much, int score_source = -1) {
         temp_health -= how_much;
         permanent_health -= how_much * _permananent_damage_mult;
         if(knocked_out == _awake && effective_damage > 0.0f)
-            ProgressionReportHit(this_mo.GetID(), attacked_by_id, effective_damage, false);
+            ProgressionReportHit(this_mo.GetID(), score_source >= 0 ? score_source : attacked_by_id, effective_damage, false);
     }
 
     if(temp_health <= 0.0f && knocked_out == _awake) {
@@ -7069,7 +7077,7 @@ void TakeBloodDamage(float how_much, int score_source = -1) {
         ScoreDamage(score_source,true,effective_damage,blood_health);
         blood_health -= how_much;
         if(knocked_out == _awake && effective_damage > 0.0f)
-            ProgressionReportHit(this_mo.GetID(), attacked_by_id, effective_damage, false);
+            ProgressionReportHit(this_mo.GetID(), score_source >= 0 ? score_source : attacked_by_id, effective_damage, false);
 
         if(permanent_health > blood_health) {
             permanent_health -= how_much * 0.5f;
@@ -10528,19 +10536,37 @@ int DropWeapon() {
     return dropped_item;
 }
 
-vec3 CalcLaunchVel(vec3 start, vec3 end, float mass, vec3 vel, vec3 targ_vel, float &out time) {
-    vec3 dir = normalize(end - start);
-    vec3 flat_dir = normalize(vec3(dir.x, 0.0f, dir.z));
-    float flat_launch_speed = _base_launch_speed / max(1.0f, mass) +
-                                dot(flat_dir, this_mo.velocity);
-    float max_up_speed = this_mo.velocity.y + _base_up_speed / max(1.0f, mass);
-    float arc = 0.0f;
-    vec3 launch_vel = GetVelocityForTarget(start, end, flat_launch_speed, max_up_speed, arc, time);
-    launch_vel = GetVelocityForTarget(start, end + targ_vel * time, flat_launch_speed, max_up_speed, arc, time);
-    launch_vel = GetVelocityForTarget(start, end + targ_vel * time, flat_launch_speed, max_up_speed, arc, time);
+float ThrowRangeFactor() {
+    return scaling_throw_distance * ProgressionThrowDistance(progression_throw_distance);
+}
 
-    if(launch_vel == vec3(0.0f)) {
-        launch_vel = flat_launch_speed * flat_dir + vec3(0.0f, max_up_speed, 0.0f);
+float ThrowLaunchFactor() {
+    // Ballistic range grows with the square of release speed at a fixed angle.
+    return sqrt(ThrowRangeFactor()) * scaling_throw_speed * ProgressionThrowSpeed(progression_throw_speed);
+}
+
+vec3 CalcLaunchVel(vec3 start, vec3 end, float mass, vec3 vel, vec3 targ_vel, float &out time) {
+    vec3 flat_delta(end.x-start.x, 0, end.z-start.z);
+    float distance_flat = length(flat_delta);
+    float strength = ThrowLaunchFactor() / max(1.0f, mass);
+    float max_up_speed = max(0.1f, vel.y + _base_up_speed * strength);
+    if(distance_flat < 0.001f) {
+        time = max(0.05f, abs(end.y-start.y) / max_up_speed);
+        return vec3(0, end.y >= start.y ? max_up_speed : -max_up_speed, 0);
+    }
+    vec3 flat_dir = flat_delta / distance_flat;
+    float flat_launch_speed = max(0.1f, _base_launch_speed * strength + dot(flat_dir, vel));
+    vec3 launch_vel;
+    time = 0;
+    for(int i = 0; i < 3; ++i) {
+        vec3 aim = end + targ_vel * time;
+        launch_vel = GetVelocityForTarget(start, aim, flat_launch_speed, max_up_speed, 0, time);
+        if(launch_vel == vec3(0)) {
+            // Free aim and unreachable targets still need a finite spin interval.
+            time = max(0.05f, distance_flat / flat_launch_speed);
+            launch_vel = flat_launch_speed * flat_dir + vec3(0, max_up_speed, 0);
+            break;
+        }
     }
 
     if(length(launch_vel) > flat_launch_speed + max_up_speed) {
@@ -10567,7 +10593,7 @@ void ThrowWeapon(int slot) {
             vec3 end = this_mo.position + this_mo.GetFacing() * 100.0f;
             vec3 target_vel;
 
-            if(target_id != -1) {
+            if(MovementObjectExists(target)) {
                 MovementObject@ char = ReadCharacterID(target);
                 end = char.rigged_object().GetAvgIKChainPos("torso");
                 target_vel = char.velocity;
@@ -10586,7 +10612,7 @@ void ThrowWeapon(int slot) {
             vec3 launch_vel = CalcLaunchVel(start, end, effective_mass, this_mo.velocity, target_vel, time);
 
             if(ThrowTargeting()) {
-                float flat_launch_speed = _base_launch_speed / max(1.0f, effective_mass) +
+                float flat_launch_speed = _base_launch_speed * ThrowLaunchFactor() / max(1.0f, effective_mass) +
                                             dot(camera.GetFlatFacing(), this_mo.velocity);
                 launch_vel = camera.GetFacing() * flat_launch_speed;
             }
@@ -10603,7 +10629,8 @@ void ThrowWeapon(int slot) {
             if((io.GetLabel() == "spear" || io.GetLabel() == "staff") && throw_anim) {
                 io.SetThrownStraight();
             } else {
-                io.SetAngularVelocity((normalize(ang_vel)* 6.28318f * num_turns) / time + twist_ang_vel);
+                if(length_squared(ang_vel) > 0.000001f)
+                    io.SetAngularVelocity((normalize(ang_vel)* 6.28318f * num_turns) / time + twist_ang_vel);
 
                 mat4 mat = io.GetPhysicsTransform();
                 int num_lines = io.GetNumLines();
@@ -10613,9 +10640,11 @@ void ThrowWeapon(int slot) {
                     vec3 blade_end = mat * io.GetLineEnd(num_lines - 1);
                     vec3 blade_dir = normalize(blade_end - blade_start);
                     vec3 target_dir = normalize(end - start);
-                    vec3 axis = normalize(cross(blade_dir, target_dir));
-                    float angle = acos(dot(blade_dir, target_dir));
-                    io.SetAngularVelocity(axis * (angle + 6.28318f * num_turns) / time);
+                    vec3 axis = cross(blade_dir, target_dir);
+                    if(length_squared(axis) > 0.000001f) {
+                        float angle = acos(max(-1.0f, min(1.0f, dot(blade_dir, target_dir))));
+                        io.SetAngularVelocity(normalize(axis) * (angle + 6.28318f * num_turns) / time);
+                    }
                 }
 
                 io.SetLinearVelocity(launch_vel);
@@ -10787,7 +10816,7 @@ void StartSheathing(int slot) {
 }
 
 int GetThrowTarget() {
-    float max_throw_range = 10.0f;
+    float max_throw_range = 10.0f * ThrowRangeFactor();
 
     if(weapon_slots[primary_weapon_slot] != -1 && ReadItemID(weapon_slots[primary_weapon_slot]).GetLabel() == "spear") {
         max_throw_range *= 2.0f;
@@ -10807,8 +10836,9 @@ int GetThrowTarget() {
                 situation.known_chars[known_id].last_seen_time > time - 1.0 &&
                 !this_mo.OnSameTeam(mo) && mo.GetIntVar("state") != _ragdoll_state &&
                 distance_squared(this_mo.position, mo.position) > min_throw_range_squared) {
-            vec3 cam_dir = normalize(mo.position - camera.GetPos());
-            float cam_dot_val = dot(cam_dir, camera.GetFacing());
+            vec3 aim_origin = this_mo.controlled ? camera.GetPos() : this_mo.position;
+            vec3 aim_direction = this_mo.controlled ? camera.GetFacing() : this_mo.GetFacing();
+            float cam_dot_val = dot(normalize(mo.position - aim_origin), aim_direction);
 
             if(cam_dot_val > 0.4 && cam_dot_val > best_dot) {
                 best_dot = cam_dot_val;
@@ -11439,14 +11469,6 @@ void ApplyCameraControls(const Timestep &in ts) {
     cam_rotation2 = cam_rotation2 * inertia +
         target_rotation2 * (1.0f - inertia);
 
-    if(old_cam_pos == vec3(0.0f)) {
-        old_cam_pos = camera.GetPos();
-    }
-
-    if(!shared_cam) {
-        old_cam_pos += this_mo.velocity * ts.step();
-    }
-
     // Transition from ragdoll camera back to normal camera
     if(ragdoll_cam_recover_time > 0.0f) {
         cam_pos = mix(cam_pos, ragdoll_cam_pos, ragdoll_cam_recover_time);
@@ -11454,7 +11476,10 @@ void ApplyCameraControls(const Timestep &in ts) {
     }
 
     // Apply camera position inertia
-    cam_pos = mix(cam_pos, old_cam_pos, pow(0.8f, ts.frames()));
+    if(has_camera_history) {
+        if(!shared_cam) old_cam_pos += this_mo.velocity * ts.step();
+        cam_pos = mix(cam_pos, old_cam_pos, pow(0.8f, ts.frames()));
+    }
 
     camera.SetVelocity(this_mo.velocity);
 
@@ -11566,6 +11591,10 @@ void ApplyCameraControls(const Timestep &in ts) {
     camera.SetFOV(mix(current_fov, level_cam_fov, level_cam_weight));
     camera.SetPos(mix(cam_pos, level_cam_pos, level_cam_weight));
     camera.SetDistance(mix(cam_distance, 0.0f, level_cam_weight));
+    if(!has_camera_history) {
+        camera.FixDiscontinuity();
+        has_camera_history = true;
+    }
 
     if(this_mo.focused_character) {
         UpdateListener(camera.GetPos(), vec3(0, 0, 0), camera.GetFacing(), camera.GetUpVector());

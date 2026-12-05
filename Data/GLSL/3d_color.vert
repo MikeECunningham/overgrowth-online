@@ -27,6 +27,9 @@ in vec3 vert_attrib;
 #endif
 
 out vec4 color;
+#ifdef SOFT_RIBBON
+    out float ribbon_edge;
+#endif
 
 #ifdef FIRE
     out vec3 world_vert;
@@ -34,6 +37,14 @@ out vec4 color;
 
 void main() {
     gl_PointSize = 1.0;  // (Overgrowth Online stage 5.0: Vulkan sizes points from here; GL from glPointSize, 1 too)
+#ifdef SOFT_RIBBON
+    // Ribbon strips write the two sides of each point consecutively.
+    #ifdef VULKAN
+        ribbon_edge = (gl_VertexIndex & 1) == 0 ? -1.0 : 1.0;
+    #else
+        ribbon_edge = (gl_VertexID & 1) == 0 ? -1.0 : 1.0;
+    #endif
+#endif
 #ifdef FIRE
     world_vert = vert_attrib + normalize(cam_pos - vert_attrib) * 0.1;
     gl_Position = mvp * vec4(world_vert, 1.0);

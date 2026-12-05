@@ -8,9 +8,12 @@
 #include <Online/Message/create_entity.h>
 #include <Online/Message/set_object_enabled_message.h>
 #include <Online/online.h>
+#include <Online/friendly_progression.h>
+#include <Online/weapon_categories.h>
 #include <Online/online_utility.h>
 #include <tinyxml.h>
 #include <algorithm>
+#include <cmath>
 #include <map>
 
 namespace {
@@ -19,6 +22,26 @@ int Socket(AttachmentType type, bool mirrored) {
 }
 bool AuthoredWeapon(const ItemObject& item) {
     return !item.exclude_from_save && !item.created_on_the_fly;
+}
+Json::Value SaveItem(ItemObject& item) {
+    Json::Value row;
+    row["path"] = item.obj_file;
+    if (AuthoredWeapon(item)) row["map_item"] = int(Online::Instance()->GetOriginalID(item.GetID()));
+    auto* params = item.GetScriptParams();
+    if (params->HasParam("Progression Issued To Slot")) row["purchase"] = params->ASGetInt("Progression Issued To Slot");
+    if (params->HasParam("Survival Party Loot") || params->HasParam("Survival Recall Slot")) row["party_loot"] = true;
+    if (params->HasParam("No Save")) row["round_item"] = true;
+    if (params->HasParam("Survival Weapon")) row["wave_weapon"] = params->ASGetInt("Survival Weapon");
+    if (params->HasParam("Survival Ground Battery")) row["ground_battery"] = params->ASGetInt("Survival Ground Battery");
+    return row;
+}
+void RestoreTags(ItemObject& item, const Json::Value& row) {
+    auto* params = item.GetScriptParams();
+    if (row.isMember("recall") || row.get("party_loot",false).asBool()) params->ASSetInt("Survival Party Loot", 1);
+    if (row.isMember("wave_weapon")) params->ASSetInt("Survival Weapon", row["wave_weapon"].asInt());
+    if (row.isMember("ground_battery")) params->ASSetInt("Survival Ground Battery", row["ground_battery"].asInt());
+    if (row.get("round_item", false).asBool()) params->ASAddIntCheckbox("No Save", true);
+    if (row.isMember("purchase")) Online::Instance()->TrackRestoredPurchase(row["purchase"].asUInt(), item);
 }
 }
 
@@ -63,6 +86,22 @@ ItemObject* WeaponInventory::SupportingGrip(int slot) const {
     return other && other->item_ref()->GetNumHands() == 2 ? other : nullptr;
 }
 
+bool WeaponInventory::CanPlace(int index, const ItemRef& item) const {
+    return index >= 0 && index < 4 && !slots[index] && (index >= 2 || item->GetNumHands() <= FreeHands());
+}
+
+bool WeaponInventory::SocketFor(MovementObject& actor, const ItemRef& item, int index, AttachmentSlot& result) {
+    AttachmentSlotList available;
+    actor.rigged_object()->AvailableItemSlots(item, &available);
+    for (const auto& slot : available) {
+        if ((slot.type == _at_grip || slot.type == _at_sheathe) && Socket(slot.type, slot.mirrored) == index) {
+            result = slot;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool WeaponInventory::FindSlot(MovementObject& actor, const ItemRef& item, bool prefer_mirrored, AttachmentSlot& result) const {
     AttachmentSlotList available;
     actor.rigged_object()->AvailableItemSlots(item, &available);
@@ -83,41 +122,120 @@ Json::Value WeaponInventory::Save() const {
     Json::Value saved(Json::arrayValue);
     for (auto* item : slots) {
         Json::Value row;
-        if (item && item->item_ref()->GetItemType() == _weapon) {
-            row["path"] = item->obj_file;
-            if (AuthoredWeapon(*item)) row["map_item"] = int(Online::Instance()->GetOriginalID(item->GetID()));
-            auto* params = item->GetScriptParams();
-            if (params->HasParam("Progression Issued To Slot")) row["purchase"] = params->ASGetInt("Progression Issued To Slot");
-            if (params->HasParam("Survival Recall Slot")) row["recall"] = params->ASGetInt("Survival Recall Slot");
-            if (params->HasParam("No Save")) row["round_item"] = true;
-            if (params->HasParam("Survival Weapon")) row["wave_weapon"] = params->ASGetInt("Survival Weapon");
-        }
+        if (item && item->item_ref()->GetItemType() == _weapon) row = SaveItem(*item);
         saved.append(row);
     }
     return saved;
 }
 
+namespace {
+bool ValidItem(const Json::Value& row, std::set<std::string>& checked_paths) {
+    if (!row.isObject() || !row["path"].isString()) return false;
+    const std::string path = row["path"].asString();
+    if (!OnlineUtility::IsSafeAssetPath(path) || path.size() < 5 || path.compare(path.size() - 4, 4, ".xml") != 0) return false;
+    if (checked_paths.insert(path).second) {
+        const Path file = FindFilePath(path, kAnyPath, false);
+        TiXmlDocument xml;
+        if (!file.isValid() || !xml.LoadFile(file.GetFullPath())) return false;
+        auto* root = xml.FirstChildElement("item");
+        auto* type = root ? root->FirstChildElement("type") : nullptr;
+        if (!type || !type->GetText() || std::string(type->GetText()) != "weapon") return false;
+    }
+    for (const char* key : {"map_item", "purchase", "recall", "wave_weapon", "ground_battery"})
+        if (row.isMember(key) && (!row[key].isInt() || row[key].asInt() < 0)) return false;
+    if (row.isMember("round_item") && !row["round_item"].isBool()) return false;
+    if (row.isMember("party_loot") && !row["party_loot"].isBool()) return false;
+    return true;
+}
+}
+
 bool WeaponInventory::ValidSave(const Json::Value& slots, std::set<std::string>& checked_paths) {
     if (!slots.isArray() || slots.size() != 4) return false;
-    for (const auto& row : slots) {
-        if (row.isNull()) continue;
-        if (!row.isObject() || !row["path"].isString()) return false;
-        const std::string path = row["path"].asString();
-        if (!OnlineUtility::IsSafeAssetPath(path) || path.size() < 5 || path.compare(path.size() - 4, 4, ".xml") != 0) return false;
-        if (checked_paths.insert(path).second) {
-            const Path file = FindFilePath(path, kAnyPath, false);
-            TiXmlDocument xml;
-            if (!file.isValid() || !xml.LoadFile(file.GetFullPath())) return false;
-            auto* root = xml.FirstChildElement("item");
-            auto* type = root ? root->FirstChildElement("type") : nullptr;
-            if (!type || !type->GetText() || std::string(type->GetText()) != "weapon") return false;
+    for (const auto& row : slots)
+        if (!row.isNull() && !ValidItem(row, checked_paths)) return false;
+    return true;
+}
+
+Json::Value WeaponInventory::SaveSurvivalFloor(SceneGraph& scene) {
+    Json::Value rows(Json::arrayValue);
+    for (auto* object : scene.item_objects_) {
+        auto& item = *static_cast<ItemObject*>(object);
+        const auto* params = item.GetScriptParams();
+        if (!item.enabled_ || !item.item_ref().valid() || item.item_ref()->GetItemType() != _weapon ||
+            item.HeldByWhom() >= 0 || item.StuckInWhom() >= 0 ||
+            (!params->HasParam("Survival Party Loot") && !params->HasParam("Survival Recall Slot") &&
+             !params->HasParam("Progression Issued To Slot"))) continue;
+        auto row = SaveItem(item);
+        const auto transform = item.GetPhysicsTransformIncludeOffset();
+        const auto pos = transform.GetTranslationPart();
+        const auto rotation = QuaternionFromMat4(transform);
+        for (int i = 0; i < 3; ++i) row["position"].append(pos[i]);
+        for (int i = 0; i < 4; ++i) row["rotation"].append(rotation[i]);
+        rows.append(row);
+    }
+    return rows;
+}
+
+bool WeaponInventory::ValidFloor(const Json::Value& rows, std::set<std::string>& checked_paths, std::set<int>& map_items) {
+    if (rows.isNull()) return true;
+    if (!rows.isArray() || rows.size() > 8192) return false;
+    for (const auto& row : rows) {
+        if (!ValidItem(row, checked_paths) || (row.isMember("map_item") && !map_items.insert(row["map_item"].asInt()).second)) return false;
+        for (auto key : {"position", "rotation"}) {
+            const bool rotation = std::string(key) == "rotation";
+            const auto& vector = row[key];
+            if (!vector.isArray() || vector.size() != (rotation ? 4u : 3u)) return false;
+            double norm = 0;
+            for (const auto& v : vector) {
+                if (!v.isNumeric() || !std::isfinite(v.asDouble()) || std::abs(v.asDouble()) > 1000000) return false;
+                norm += v.asDouble() * v.asDouble();
+            }
+            if (rotation && std::abs(norm - 1) > .01) return false;
         }
-        for (const char* key : {"map_item", "purchase", "recall", "wave_weapon"})
-            if (row.isMember(key) && (!row[key].isInt() || row[key].asInt() < 0)) return false;
-        if (row.isMember("round_item") && !row["round_item"].isBool()) return false;
     }
     return true;
 }
+
+void WeaponInventory::RestoreSurvivalFloor(SceneGraph& scene, const Json::Value& rows) {
+    auto* net = Online::Instance();
+    for (const auto& row : rows) {
+        const std::string path = row["path"].asString();
+        const auto& p = row["position"];
+        const vec3 pos(p[0].asFloat(), p[1].asFloat(), p[2].asFloat());
+        ItemObject* item = nullptr;
+        if (row.isMember("map_item")) {
+            auto id = net->GetObjectID(row["map_item"].asInt());
+            auto* obj = scene.DoesObjectWithIdExist(id) ? scene.GetObjectFromID(id) : nullptr;
+            if (obj && obj->GetType() == _item_object && obj->obj_file == path) item = static_cast<ItemObject*>(obj);
+        }
+        if (!item) {
+            const int id = scene.map_editor->CreateObject(path);
+            auto* obj = id >= 0 ? scene.GetObjectFromID(id) : nullptr;
+            if (!obj || obj->GetType() != _item_object) continue;
+            item = static_cast<ItemObject*>(obj);
+            item->exclude_from_save = item->exclude_from_undo = true;
+            net->Send<OnlineMessages::CreateEntity>(path, pos, id);
+        }
+        const int holder = item->HeldByWhom();
+        if (holder >= 0 && scene.DoesObjectWithIdExist(holder)) {
+            auto* actor = scene.GetObjectFromID(holder);
+            if (actor->GetType() == _movement_object) {
+                actor->Disconnect(*item, true, false);
+                net->Send<OnlineMessages::AttachToMessage>(holder, item->GetID(), 0, false, false);
+            }
+        }
+        RestoreTags(*item, row);
+        const auto& r = row["rotation"];
+        quaternion rot;
+        for (int i = 0; i < 4; ++i) rot[i] = r[i].asFloat();
+        item->SetTranslation(pos);
+        item->SetRotation(rot);
+        item->SetPhysicsTransform(item->GetTransform());
+        item->ActivatePhysics();
+    }
+}
+
+
 
 void WeaponInventory::Restore(SceneGraph& scene, const std::vector<std::pair<MovementObject*, Json::Value>>& inventories) {
     auto* online = Online::Instance();
@@ -139,7 +257,18 @@ void WeaponInventory::Restore(SceneGraph& scene, const std::vector<std::pair<Mov
         for (const auto& row : entry.second["inventory"]) {
             if (row.isMember("map_item")) reserved.insert(row["map_item"].asInt());
         }
-        online->RestoredWeaponLoadout(actor, entry.second.get("pending_weapons", 0).asInt());
+        int pending = entry.second.get("pending_sockets", 0).asInt();
+        PlayerState member;
+        if (entry.second.isMember("pending_weapons") && !entry.second.isMember("pending_sockets") &&
+            online->TryGetPlayerState(member, actor.GetID())) {
+            const int legacy = entry.second["pending_weapons"].asInt();
+            const auto build = FriendlyProgression::GetBuild(member.player_id);
+            for (int slot = 0; slot < 4; ++slot) {
+                const auto* weapon = WeaponCategories::Find(build.weapons[slot].category);
+                if (weapon && (legacy & (weapon->offhand ? 2 : 1))) pending |= 1 << slot;
+            }
+        }
+        online->RestoredWeaponLoadout(actor, pending);
     }
     for (const auto& entry : inventories) {
         MovementObject& actor = *entry.first;
@@ -182,11 +311,7 @@ void WeaponInventory::Restore(SceneGraph& scene, const std::vector<std::pair<Mov
                 Object* body = scene.GetObjectFromID(holder);
                 if (body->GetType() == _movement_object) detach(*static_cast<MovementObject*>(body), *item);
             }
-            auto* params = item->GetScriptParams();
-            if (row.isMember("recall")) params->ASSetInt("Survival Recall Slot", row["recall"].asInt());
-            if (row.isMember("wave_weapon")) params->ASSetInt("Survival Weapon", row["wave_weapon"].asInt());
-            if (row.get("round_item", false).asBool()) params->ASAddIntCheckbox("No Save", true);
-            if (row.isMember("purchase")) online->TrackRestoredPurchase(row["purchase"].asUInt(), *item);
+            RestoreTags(*item, row);
             item->SetTranslation(actor.position);
             if (!item->enabled_) {
                 item->SetEnabled(true);

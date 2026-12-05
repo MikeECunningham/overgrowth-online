@@ -1,0 +1,3 @@
+<?xml version="2.0" ?>
+<Type>generic</Type>
+<Hotspot><BillboardColorMap>Data/Images/ctf-marker.png</BillboardColorMap><Script>hotspots/ctf_capture.as</Script></Hotspot>

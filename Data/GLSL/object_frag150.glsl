@@ -429,6 +429,7 @@ CALC_FINAL_UNIVERSAL(colormap.a)
 #define decalLightRound 12
 #define decalEnvShadowSquare 13
 #define decalCharacter 14
+#define decalObjectiveRing 15
 
 vec4 GetWeightMap(sampler2D tex, vec2 coord){
     vec4 weight_map = texture(tex, coord);

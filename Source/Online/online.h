@@ -744,6 +744,7 @@ class Online {
     float EnemyTacticsBoost(ObjectID actor);
     void FreezeSurvivalEnemy(ObjectID actor, bool allow_weapons);
     bool IsDifficultyEnemy(ObjectID id);
+    void CompetitiveScalingBoundary(bool death, ObjectID avatar = static_cast<ObjectID>(-1));
     void CaptureEnemyDifficulty(bool new_match = false);
     void ChallengeSceneChanged();
     void BeginChallengeCampaignLoop();
@@ -756,7 +757,8 @@ class Online {
     int PendingWeaponLoadout(MovementObject& holder) const;
     void RestoredWeaponLoadout(MovementObject& holder, int pending);
     void TrackRestoredPurchase(PlayerID owner, ItemObject& item);
-    void ProgressionWeaponAwarded(PlayerID recipient, bool offhand);
+    void ProgressionWeaponChanged(PlayerID recipient, int socket);
+    void RecallPurchasedWeapons();
     bool CanProgressionRestoreHealth(PlayerID player) const;
     bool ProgressionRestoreHealth(PlayerID player, float fraction);
     void ReceiveHealthRestore(CommonObjectID character, bool phase, float fraction);
@@ -776,7 +778,7 @@ class Online {
     bool CampaignCharacterOnMainTeam(ObjectID avatar);
     std::string CampaignWaitingText();
     bool CampaignEncounterDefeated(ObjectID hotspot, int goal) const;
-    void ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions = -1, float base = -1);
+    void ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions = -1, float base = -1, uint8_t throw_ranks = 0);
     int AuthoredArmorRegions(ObjectID actor) const;
     bool CoopCampaign();                            // the level belongs to a linear (story) campaign
     vector<ObjectID> PlayerAvatarIDs();             // every player's character here
@@ -975,6 +977,9 @@ class Online {
     bool SetLobbyAutoAdmission(bool automatic, PlayerID actor = LobbyAuthority::InvalidPlayer);
     bool SetLobbySlotPlayer(PlayerID slot, bool player, PlayerID actor = LobbyAuthority::InvalidPlayer);
     bool SetLobbyBotDifficulty(PlayerID slot, int choice, PlayerID actor);
+    bool SetLobbyAIStyle(PlayerID slot, int choice, PlayerID actor);
+    int LobbyAIStyle() const { return int(lobby_ai_style_); }
+    bool LobbyBotUsesPvP(PlayerID slot) const;
     float LobbyBotBaseDifficulty(PlayerID slot) const;
     bool SwapLobbySlots(PlayerID first, PlayerID second, PlayerID actor = LobbyAuthority::InvalidPlayer);
     Json::Value SaveLobbySlots() const;
@@ -1020,6 +1025,8 @@ class Online {
     void ApplyLobbyAppearances(SceneGraph* scenegraph);
     static vec3 LobbyTeamColor(int team);
     bool SetLobbySelection(const std::string& mode, const std::string& campaign, const std::string& map, bool build, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool SetLobbyHonourMode(bool enabled, PlayerID actor = LobbyAuthority::InvalidPlayer);
+    bool LobbyHonourMode() const { return IsActive() && lobby_honour_mode_; }
     bool SetLobbyAllowAllPause(bool allow, PlayerID actor = LobbyAuthority::InvalidPlayer);
     bool SetCampaignMatchSetting(const std::string& key, const std::string& value, PlayerID actor = LobbyAuthority::InvalidPlayer);
     bool SetLobbyForceTeams(bool force, PlayerID actor = LobbyAuthority::InvalidPlayer);
@@ -1051,6 +1058,8 @@ class Online {
     int LobbySaveSlot() const;
     bool IsFreeForAll() const { return IsDeathmatch() && ModeSetting("og-online-deathmatch.ffa") != 0; }
     bool IsDeathmatch() const { return lobby_mode_ == "deathmatch" || lobby_mode_ == "team_deathmatch"; }
+    bool IsCTF() const { return lobby_mode_ == "ctf"; }
+    bool IsCompetitive() const { return IsDeathmatch() || IsCTF(); }
     bool IsSurvivalMode() const { return lobby_mode_ == "survival"; }
     const std::string& LobbyCampaign() const { return lobby_campaign_; }
     const std::string& LobbyMap() const { return lobby_map_; }
@@ -1076,6 +1085,8 @@ class Online {
     ObjectID campaign_main_avatar_id_ = static_cast<ObjectID>(-1);
     bool lobby_start_pending_ = false;
     bool lobby_allow_all_pause_ = false;
+    BotAIStyle lobby_ai_style_ = BotAIStyle::Mode;
+    bool lobby_honour_mode_ = false;
     bool lobby_force_teams_ = false;
     bool lobby_host_controls_teams_ = true;
     std::atomic<bool> lobby_migration_transport_lost_{false};

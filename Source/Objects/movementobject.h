@@ -290,6 +290,7 @@ class MovementObject : public Object {
     const std::string& GetPCObjectScript() const { return object_pc_script_path; }
     vec3 facing;
     vec3 GetFacing();
+    vec3 GetViewFacing();
     float GetTempHealth();
     void addAngelScriptUpdate(uint32_t state, std::vector<uint32_t> data);
     std::vector<std::pair<uint32_t, std::vector<uint32_t>>> angelscript_update;

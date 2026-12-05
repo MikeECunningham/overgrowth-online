@@ -83,6 +83,7 @@ class Level : public ASNetworkCallback {
             ASFunctionHandle has_focus;
             ASFunctionHandle dialogue_camera_control;
             ASFunctionHandle save_history_state;
+            ASFunctionHandle before_session_save;
             ASFunctionHandle read_chunk;
             ASFunctionHandle set_window_dimensions;
             ASFunctionHandle incoming_tcp_data;
@@ -116,6 +117,7 @@ class Level : public ASNetworkCallback {
     static void DefineLevelTypePublic(ASContext* as_context);
     void GetCollidingObjects(int id, CScriptArray* array);
     void Message(const std::string& msg);
+    void BeforeSessionSave();
     void Update(bool paused);
     void LiveUpdateCheck();
     void Dispose();

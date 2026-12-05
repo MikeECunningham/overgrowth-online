@@ -49,7 +49,7 @@ void ScoreDamage(int source, bool flesh, float amount, float previous_health) {
     score_wounds.insertLast(wound);
 }
 
-void RecordScoreDefeat() {
+int RecordScoreDefeat() {
     int killer = -1, fallback = -1;
     bool found_fallback = false;
     array<int> assists;
@@ -63,6 +63,8 @@ void RecordScoreDefeat() {
             found_fallback = true;
         }
     }
-    ReportMatchDefeat(this_mo.GetID(), killer == -1 ? fallback : killer, assists);
+    int credited = killer == -1 ? fallback : killer;
+    ReportMatchDefeat(this_mo.GetID(), credited, assists);
     score_wounds.resize(0);
+    return credited;
 }

@@ -2,8 +2,10 @@
 // and the complete replacement manifest have been written successfully.
 #include <Online/session_saves.h>
 #include <Online/session_mods.h>
+#include <Online/match_score.h>
 #include <Online/online.h>
 #include <Online/friendly_progression.h>
+#include <Online/challenge_scaling.h>
 #include <Online/weapon_inventory.h>
 #include <Online/Message/set_object_enabled_message.h>
 #include <Main/engine.h>
@@ -152,6 +154,23 @@ bool ValidArenaState(const Json::Value& value) {
     }
     return true;
 }
+bool ValidCompetitiveSave(const Json::Value& save) {
+    const auto& world = save["world"];
+    if (!world.isMember("match_score")) return true;  // Older cards have no match ledger.
+    const auto& score = world["match_score"];
+    const auto& mode = save["mode"];
+    if ((mode != "deathmatch" && mode != "team_deathmatch" && mode != "ctf") || !save["lobby"].asBool() ||
+        score.isNull() || !MatchScore::ValidSave(score) || (score["final"].asBool() && score["winner"].asString().empty()))
+        return false;
+    std::set<std::string> saved_seats;
+    for (const auto& slot : save["slots"]["slots"]) saved_seats.insert(slot["uid"].asString());
+    for (const auto& uid : score["players"].getMemberNames())
+        if (!saved_seats.count(uid)) return false;
+    std::set<int> teams;
+    for (const auto& row : score["teams"])
+        if (row[0].asInt() > 4096 || !teams.insert(row[0].asInt()).second) return false;
+    return true;
+}
 bool ValidWorld(const Json::Value& world) {
     const auto& actors = world["actors"];
     const auto& goals = world["goals"];
@@ -175,10 +194,22 @@ bool ValidWorld(const Json::Value& world) {
         if (!actor.isObject() || !actor["enabled"].isBool() || !actor["ko"].isInt() ||
             actor["ko"].asInt() < 0 || actor["ko"].asInt() > 2 ||
             !ValidVec(actor["pos"]) || !ValidVec(actor["facing"])) return false;
+        if (actor.isMember("spawn_scaling")) {
+            const auto& snapshot = actor["spawn_scaling"];
+            if (!snapshot.isObject() || !snapshot["pressure"].isNumeric() ||
+                !std::isfinite(snapshot["pressure"].asDouble()) ||
+                snapshot["pressure"].asDouble() < -ChallengeScaling::kRetryReliefCap ||
+                snapshot["pressure"].asDouble() > ChallengeScaling::kPressureCap) return false;
+            for (const char* key : {"humans", "bots"})
+                if (!snapshot[key].isUInt() || snapshot[key].asUInt() > LobbyAuthority::kMaxSlots) return false;
+            if (snapshot["humans"].asUInt() == 0) return false;
+        }
         if (actor.isMember("inventory")) {
             if (!WeaponInventory::ValidSave(actor["inventory"], weapon_paths)) return false;
             const auto& owed = actor["pending_weapons"];
             if (!owed.isNull() && (!owed.isInt() || owed.asInt() < 0 || owed.asInt() > 3)) return false;
+            const auto& sockets = actor["pending_sockets"];
+            if (!sockets.isNull() && (!sockets.isInt() || sockets.asInt() < 0 || sockets.asInt() > 15)) return false;
             for (const auto& slot : actor["inventory"])
                 if (slot.isMember("map_item") && !map_items.insert(slot["map_item"].asInt()).second) return false;
         }
@@ -187,7 +218,7 @@ bool ValidWorld(const Json::Value& world) {
             if (!value.isNull() && (!value.isNumeric() || !std::isfinite(value.asDouble()) || std::abs(value.asDouble()) > 1000000)) return false;
         }
     }
-    return true;
+    return WeaponInventory::ValidFloor(world["survival_floor"], weapon_paths, map_items);
 }
 vec3 Vec(const Json::Value& v) { return vec3(v[0].asFloat(), v[1].asFloat(), v[2].asFloat()); }
 std::string ActorKey(MovementObject* actor) {
@@ -214,18 +245,28 @@ Json::Value CaptureWorld(SceneGraph* graph) {
         row["facing"] = Vector(actor->GetFacing());
         if (!ValidVec(row["pos"]) || !ValidVec(row["facing"])) continue;
         row["enabled"] = actor->enabled_;
-        row["ko"] = actor->ASGetIntVar("knocked_out");
+        auto* params = actor->GetScriptParams();
+        if (Online::Instance()->IsCompetitive() && params->HasParam("Competitive Spawn Pressure")) {
+            auto& snapshot = row["spawn_scaling"];
+            snapshot["pressure"] = params->ASGetFloat("Competitive Spawn Pressure");
+            snapshot["humans"] = params->ASGetInt("Competitive Spawn Humans");
+            snapshot["bots"] = params->ASGetInt("Competitive Spawn Bots");
+        }
+        int ko = actor->ASGetIntVar("knocked_out");
+        // A remote defeat can reach the director ahead of its avatar update.
+        row["ko"] = ko == 0 && MatchScore::ConfirmedDefeat(actor->GetID()) ? 2 : ko;
         if ((key.compare(0, 4, "seat") == 0 || key.compare(0, 4, "solo") == 0) &&
             actor->rigged_object() && actor->ASHasVar("weapon_slots")) {
             row["inventory"] = WeaponInventory(graph, actor).Save();
             int owed = Online::Instance()->PendingWeaponLoadout(*actor);
-            if (owed) row["pending_weapons"] = owed;
+            if (owed) row["pending_sockets"] = owed;
         }
         for (const char* stat : {"temp_health", "blood_health", "permanent_health"}) {
             if (actor->ASHasVar(stat)) row[stat] = actor->ASGetFloatVar(stat);
         }
         world["actors"][key] = row;
     }
+    if (Online::Instance()->IsSurvivalMode()) world["survival_floor"] = WeaponInventory::SaveSurvivalFloor(*graph);
     world["cinematic"] = graph->level->DialogueCameraControl();
     world["round"] = arena_round;
     world["points"] = arena_points;
@@ -254,6 +295,13 @@ void RestoreWorld(const Json::Value& world) {
         if (!row.isObject() || !row["enabled"].isBool() || !row["ko"].isInt() ||
             !ValidVec(row["pos"]) || !ValidVec(row["facing"]) || !actor->ASHasVar("knocked_out")) continue;
         const vec3 position = Vec(row["pos"]), facing = Vec(row["facing"]);
+        if (net->IsCompetitive() && row.isMember("spawn_scaling")) {
+            const auto& snapshot = row["spawn_scaling"];
+            auto* params = actor->GetScriptParams();
+            params->ASSetFloat("Competitive Spawn Pressure", snapshot["pressure"].asFloat());
+            params->ASSetInt("Competitive Spawn Humans", snapshot["humans"].asInt());
+            params->ASSetInt("Competitive Spawn Bots", snapshot["bots"].asInt());
+        }
         if (net->IsHosting() && net->IsPlayerCharacter(actor->GetID()) && row["enabled"].asBool()) {
             Online::SavedVitals vitals;
             vitals.knocked_out = row["ko"].asInt();
@@ -338,14 +386,52 @@ std::string Card(int slot, const std::string& field) {
     Json::Value r;
     if (!Read(slot, r)) return {};
     if (field == "image") return Image(slot, r);
-    if (field == "mode") return r["mode_name"].isString() ? r["mode_name"].asString() : r["mode"].asString();
+    if (field == "mode") {
+        auto name = r["mode_name"].isString() ? r["mode_name"].asString() : r["mode"].asString();
+        if (r["mode"] == "survival" && r["finished"] == true) name += " (game over)";
+        return name;
+    }
     if (field == "map") return r["map_name"].isString() ? r["map_name"].asString() : r["map"].asString();
     return field == "date" ? r["date"].asString() : "";
 }
 std::string Status() { return status; }
-bool CanWrite() { return !client_scene && !Online::Instance()->IsClient() && WorldReady() && stage == Stage::Idle; }
+bool CanWrite() {
+    const auto* net = Online::Instance();
+    return !client_scene && !net->IsClient() && !net->LobbyHonourMode() && !survival_finished &&
+           stage == Stage::Idle && WorldReady();
+}
+bool Delete(int slot, const std::string& expected_image) {
+    auto* net = Online::Instance();
+    if (net->IsClient() || net->LobbyMigrationBusy() || stage == Stage::OpenLobby || stage == Stage::LoadWorld) {
+        status = "A save cannot be deleted during a session transition.";
+        return false;
+    }
+    Json::Value record;
+    if (!Read(slot, record) || Image(slot, record) != expected_image) {
+        status = "This save has changed. Select it again to delete it.";
+        return false;
+    }
+    if (deletefile(Manifest(slot).c_str()) != 0) {
+        status = "The save could not be deleted.";
+        return false;
+    }
+    deletefile((Base() + "Data/" + expected_image).c_str());
+    requested.erase(slot);
+    if (slot == 0) initial_save = false;
+    if (stage == Stage::WaitingForStart && slot == pending_slot) {
+        LeaveLobby();
+        ResetGameRun(net);
+        net->BroadcastLobby();
+    }
+    status = (slot == 0 ? "Autosave" : "Slot " + std::to_string(slot)) + " deleted.";
+    return true;
+}
 bool Save(int slot) {
-    if (!CanWrite() || slot < 1 || !Slot(slot)) return false;
+    if (slot < 1 || !Slot(slot)) return false;
+    if (!CanWrite()) {
+        status = Online::Instance()->LobbyHonourMode() ? "Honour mode disables saving." : "A save cannot be made right now.";
+        return false;
+    }
     requested.insert(slot);
     status = "Saving slot " + std::to_string(slot) + "…";
     return true;
@@ -365,14 +451,17 @@ bool CampaignTransition(std::string& destination) {
     return !Online::Instance()->IsClient() && campaign_transition.isString();
 }
 void Autosave() {
-    if (stage == Stage::Idle && !client_scene && !Online::Instance()->IsClient()) requested.insert(0);
+    const auto* net = Online::Instance();
+    if (stage == Stage::Idle && !client_scene && !net->IsClient() && !net->LobbyHonourMode() && !survival_finished) requested.insert(0);
 }
 void FinishSurvivalRun() {
     auto* net = Online::Instance();
     if (survival_finished || !net->IsHosting() || !net->IsSurvivalMode() || net->LobbyWaiting()) return;
     survival_finished = true;
+    // A queued save would capture the defeated world. Preserve the last playable checkpoint.
+    requested.clear();
+    initial_save = false;
     FriendlyProgression::CloseSurvivalUpgrades();
-    Autosave();
 }
 bool EndSurvivalRun() {
     auto* net = Online::Instance();
@@ -402,7 +491,9 @@ void SceneLoaded() {
     // A saved map already has its original shared unlock pool. Fresh maps
     // sample the participating profiles once, before the first game tick.
     if (stage != Stage::LoadWorld) FriendlyProgression::CaptureMapUpgrades();
-    initial_save = !client_scene;
+    // Survival saves only after the director has published a playable battery.
+    const auto* net = Online::Instance();
+    initial_save = !client_scene && !(net->IsHosting() && net->IsSurvivalMode());
     scene_ready = Clock::now();
 }
 void SceneClosed() {
@@ -491,6 +582,10 @@ bool Load(int slot) {
         status = "The saved roster cannot accommodate the connected players.";
         return false;
     }
+    if (!ValidCompetitiveSave(r)) {
+        status = "The save contains invalid competitive scores.";
+        return false;
+    }
     requested.clear();
     ledger_applied = false;
     world_applied = arena_armed = false;
@@ -549,15 +644,7 @@ void Update() {
         net->RestoreGameRules(pending["rules"]);
         net->SetLobbySelection(pending["mode"].asString(), pending["campaign"].asString(), pending["map"].asString(), pending["rules"]["build"].asBool(), net->LobbyHostPlayerID());
         SessionMods::Restore(pending["session_mods"], SessionMods::Scope::Save);
-        const Json::Value& card = pending;
-        // Before game-over cards had a marker, phase 3 saved a defeated battery.
-        if (net->IsSurvivalMode() && (card["finished"] == true ||
-            card["session_mods"]["og-online-survival"]["data"]["phase"] == 3)) {
-            ResetGameRun(net);
-            LeaveLobby();
-        } else {
-            stage = Stage::WaitingForStart;
-        }
+        stage = Stage::WaitingForStart;
         net->BroadcastLobby();
     }
     if (!WorldReady() || engine->waiting_for_input_ || net->IsClient()) return;
@@ -608,6 +695,9 @@ void Update() {
         if (!world["cinematic"].asBool() && !net->pending_revives.empty()) return;
         WeaponInventory::Restore(*graph, inventories);
         if (net->IsHosting()) {
+            if (net->IsSurvivalMode()) WeaponInventory::RestoreSurvivalFloor(*graph, world["survival_floor"]);
+            // Competitive respawn timers depend on each restored seat's vitals.
+            if (net->IsCompetitive()) MatchScore::Restore(world["match_score"], world["actors"]);
             for (const auto& seat : inventories)
                 graph->level->Message("session_inventory_restored " + std::to_string(seat.first->GetID()));
             net->BroadcastLobby();
@@ -662,9 +752,10 @@ void CaptureFrame() {
             const size_t from = (size_t(height - 1 - row * height / kHeight) * width + col * width / kWidth) * 4;
             std::copy_n(pixels.data() + from, 3, rgb.data() + (row * kWidth + col) * 3);
         }
+    graph->level->BeforeSessionSave();
+    if (requested.empty() || !CanWrite()) return;
     Json::Value record;
     record["version"] = 2;
-    if (survival_finished) record["finished"] = true;
     record["date"] = Now();
     record["map"] = CurrentMap();
     auto* campaign = engine->GetCurrentCampaign();
@@ -677,6 +768,7 @@ void CaptureFrame() {
     record["mode_name"] = net->IsSurvivalMode() ? "Survival" : net->LobbyMode() == "freeplay" ? "Freeplay" :
                           net->LobbyBuild() ? "Build" : "Sandbox";
     if (net->IsDeathmatch()) record["mode_name"] = net->IsFreeForAll() ? "Deathmatch (FFA)" : "Team deathmatch";
+    if (net->IsHosting() && net->IsCTF()) record["mode_name"] = "Capture the Flag";
     if (!camp.empty()) {
         auto lookup = camp;
         auto metadata = ModLoading::Instance().GetCampaign(lookup);
@@ -691,6 +783,7 @@ void CaptureFrame() {
     if (record["lobby"].asBool()) record["slots"] = net->SaveLobbySlots();
     record["session_mods"] = SessionMods::Snapshot(SessionMods::Scope::Save);
     record["world"] = CaptureWorld(graph);
+    if (net->IsHosting() && net->IsCompetitive()) record["world"]["match_score"] = MatchScore::Save();
     for (int slot : requested) {
         const bool ok = Commit(slot, record, rgb);
         if (slot || !ok) status = ok ? "Saved slot " + std::to_string(slot) + "." : "Could not write the save to disk.";

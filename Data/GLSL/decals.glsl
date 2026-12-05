@@ -147,6 +147,20 @@ void CalculateDecals(inout vec4 colormap, inout vec3 ws_normal, inout float spec
             int type = int(decal.tint[3]);
             bool skip = false;
             switch (type) {
+                case decalObjectiveRing: {
+#if !defined(CHARACTER) && !defined(ITEM) && !defined(PARTICLE) && !defined(WATER)
+                    // Project onto the actual terrain/mesh fragments. A thin
+                    // world-space ring stays on steps and never bridges open air.
+                    float radius = 0.5 * decal.scale.x - 0.16;
+                    float edge = abs(length(world_vert.xz - decal.position.xz) - radius);
+                    float aa = max(0.008, fwidth(edge));
+                    float stroke = 1.0 - smoothstep(0.025, 0.065 + aa, edge);
+                    float ground = smoothstep(0.2, 0.5, ws_normal.y);
+                    colormap.rgb = mix(colormap.rgb, decal.tint.rgb, stroke * ground * 0.86);
+                    diffuse_color += decal.tint.rgb * (stroke * ground * 0.55);
+#endif
+                    skip = true;
+                    break;}
                 case decalShadow: {
                     #if defined(CHARACTER) || defined(ITEM)
                     #else

@@ -4,6 +4,8 @@ bool saving_cards = false;
 int save_page = 0;
 int overwrite_slot = -1;
 int writing_slot = -1;
+int deleting_slot = -1;
+string deleting_image;
 FontSetup card_info_font("OpenSans-Regular", 34, vec4(0.94f,0.92f,0.89f,1), true);
 FontSetup card_date_font("OpenSans-Regular", 31, vec4(0.81f,0.79f,0.77f,1), true);
 string save_notice;
@@ -48,19 +50,28 @@ void BuildSaveCards() {
             content.append(IMText("Empty",button_font_small));
         }
         tile.setElement(content);
-        if((occupied || saving_cards) && writing_slot < 0) {
+        bool browsing = writing_slot < 0 && deleting_slot < 0 && overwrite_slot < 0;
+        if((occupied || saving_cards) && browsing) {
             IMMessage action("choose_save_card",slot);
             tile.addLeftMouseClickBehavior(IMFixedMessageOnClick(action),"");
             tile.addMouseOverBehavior(mouseover_scale_button,"");
             AddControllerItem(tile,action);
         }
-        row.append(tile);
+        IMDivider entry(DOVertical);
+        entry.setAlignment(CACenter, CATop);
+        entry.append(tile);
+        if(occupied && !saving_cards && browsing)
+            AddButton("Delete", entry, "null", button_background_diamond, false, 300, 10, mouseover_scale_button, IMMessage("request_delete",slot));
+        row.append(entry);
         if(slot < first+2 && slot<6) row.appendSpacer(20);
     }
     page.append(row);
     if(save_notice != "") { page.appendSpacer(12); page.append(IMText(save_notice,button_font_extra_small)); }
     IMDivider actions(DOHorizontal);
-    if(overwrite_slot >= 0) {
+    if(deleting_slot >= 0) {
+        AddButton("Cancel", actions, "null", button_background_diamond, false, 350, 15, mouseover_scale_button, IMMessage("cancel_save"));
+        AddButton("Delete " + CardTitle(deleting_slot), actions, "null", button_background_diamond, false, 520, 15, mouseover_scale_button, IMMessage("confirm_delete"));
+    } else if(overwrite_slot >= 0) {
         AddButton("Replace " + CardTitle(overwrite_slot), actions, "null", button_background_diamond,false,520,15,mouseover_scale_button,IMMessage("confirm_save"));
         AddButton("Cancel", actions,"null",button_background_diamond,false,350,15,mouseover_scale_button,IMMessage("cancel_save"));
     } else {
@@ -78,6 +89,8 @@ void OpenSaveCards(bool writing) {
     save_cards_open = true;
     saving_cards = writing;
     save_page = 0;
+    deleting_slot = -1;
+    deleting_image = "";
     overwrite_slot = -1;
     writing_slot = -1;
     save_notice = "";
@@ -102,14 +115,37 @@ void ChooseSaveCard(int slot) {
     BuildSaveCards();
 }
 
+bool CancelSaveCardConfirmation() {
+    if(deleting_slot < 0 && overwrite_slot < 0) return false;
+    deleting_slot = -1;
+    deleting_image = "";
+    overwrite_slot = -1;
+    save_notice = "";
+    BuildSaveCards();
+    return true;
+}
+
 void SaveCardMessage(IMMessage@ msg) {
-    if(msg.name == "save_next" && save_page < (saving_cards ? 1 : 2)) {
+    if(msg.name == "cancel_save") {
+        CancelSaveCardConfirmation();
+        return;
+    }
+    if(deleting_slot >= 0) {
+        if(msg.name != "confirm_delete") return;
+        SessionDelete(deleting_slot, deleting_image);
+        deleting_slot = -1;
+        deleting_image = "";
+        save_notice = SessionSaveStatus();
+    } else if(msg.name == "request_delete" && !saving_cards && overwrite_slot < 0 && writing_slot < 0) {
+        int slot = msg.getInt(0);
+        deleting_image = SessionSaveCard(slot, "image");
+        if(deleting_image == "") return;
+        deleting_slot = slot;
+        save_notice = "Permanently delete " + CardTitle(slot) + "?";
+    } else if(msg.name == "save_next" && save_page < (saving_cards ? 1 : 2)) {
         ++save_page;
     } else if(msg.name == "save_prev" && save_page > 0) {
         --save_page;
-    } else if(msg.name == "cancel_save") {
-        overwrite_slot = -1;
-        save_notice = "";
     } else if(msg.name == "confirm_save" && overwrite_slot >= 0) {
         int slot = overwrite_slot;
         overwrite_slot = -1;

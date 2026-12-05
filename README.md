@@ -43,10 +43,10 @@ and the remaining Steam friends/relay checks.
 - Campaign faction teams: opposing lobby players and bots deploy at encounters,
   with NPC faction affiliations and independent hostile wildcard teams. Friendly
   bots count toward scaling and spread their escorts across teammates.
-- Four bundled gameplay mods, **Difficulty Scaling**, **Friendly Progression**, **Survival** and **Deathmatch**.
+- Five bundled gameplay mods, **Difficulty Scaling**, **Friendly Progression**, **Survival**, **Deathmatch** and **Capture the Flag**.
   They start enabled in **Mods**. The host chooses Scaling in **Difficulty** or
   turns on **Progression** in **Mode settings** for a particular game.
-  Its shop offers bone health, flesh health, attack damage and fall resistance.
+  Its shop offers bone and flesh health, attack damage, fall resistance, and throwing range and speed.
   With shop healing enabled, H or L2 heals. Space or R2 toggles Ready.
   Each mod can be disabled independently. Slots, split-screen, save cards
   and the armor protection models are engine features.
@@ -114,8 +114,11 @@ Choose **Survival** in the lobby, or open **Play → Survival** for a local part
 It uses the Freeplay map list, including Sandbox Levels. Battery 1 has one wave,
 batteries 2–3 have two, batteries 4–7 have three, and batteries 8–15 have four.
 The wave count rises to five, six and seven at batteries 16, 32 and 64.
-Within a battery, the HUD counts down the 20 seconds between launches even
-while enemies from an earlier wave are alive. Battery and wave countdowns chirp
+Within a battery, the next wave launches after 20 seconds for one opponent,
+plus three seconds for each additional opponent in that team’s formation. Teams
+launch independently and regroup once every surviving team finishes the battery.
+Each wave after the first costs one director point from every formation’s budget.
+The HUD counts down even while earlier waves are alive. Battery and wave countdowns chirp
 at three, two and one. Each lobby team faces its own enemies. A turquoise
 diamond above a visible raider means it belongs to another team's wave and is
 neutral to the player on that screen.
@@ -150,12 +153,48 @@ cleared and enemies defeated by each team. The host can left-click to start a
 fresh run at battery 1 or right-click to return the party to the lobby.
 Corpses and abandoned wave weapons last through the end of the following
 battery. Retry in the Survival pause menu also starts a fresh run. Enable
-**Randomize seed between retries** to draw another wave seed on either retry path. Continue on a game-over autosave
-reopens that lobby with its settings and slots.
+**Randomize seed between retries** to draw another wave seed on either retry path.
+A team wipe preserves the last playable autosave. **Continue** reopens its lobby and resumes the saved battery.
 
 **Deathmatch** uses automatic balanced teams. **Force lobby teams** uses the
 host’s assignments, and **Free for all** makes each fighter an opponent.
+Choose the number of rounds, the kills needed per round and an optional life limit.
 Hold **Tab** during play to open the scoreboard.
+
+**Capture the Flag** gives every team a flag and a capture point. Turn on
+**Asymmetric roles** to choose **Defender**, **Attacker** or **Both** for each team
+in **Teams**, below **Hosting options**. Roles can rotate or shuffle between rounds.
+The default is three captures per round. In asymmetric play, defenders can also
+win by holding until the defence clock expires. If several teams defend,
+the team that lost the fewest flags wins. A tie ends the round in a draw.
+
+Carry an enemy flag to a friendly capture point to score. With **Require a carrier
+to capture** off, a dropped flag can also cross the scoring boundary. The team
+earns the point. If anyone on that team carried the flag, its last carrier on that
+team also gets the capture. One defender returns a dropped flag in three seconds.
+Two take about 2.1 seconds and four take 1.5. The return bar resets if everyone
+steps away, and each defender present at completion earns a return. Teams hear
+different cues for thefts, drops, returns and scores. Hold **Tab** to see captures
+and returns alongside KDA. Friendly carriers have a prominent waypoint.
+**Mark enemy flag carriers** controls whether opponents can see a smaller one.
+
+In Build, open the **Capture the Flag** object category to place a flag base,
+capture point or combined base and capture point. Select the object's team and
+set its radii or pillar height. A value of `-1` uses the lobby setting. The mode
+places missing objectives around the playable perimeter, with opposing teams in
+separate sectors. Enemy bases and nearby opponents
+exclude respawn locations, including spots inside a friendly base.
+
+PvP bots form attacking squads and patrol their base. Sustained fighting at
+home draws more defenders. Repeated steals past living defenders leave more
+guards close to the flag. Attackers can rush past a fight or escort a flag
+carrier, and a surviving squadmate takes command if its leader falls. Defenders
+who lose sight of an unmarked carrier head for the enemy turn-in point.
+
+Deathmatch and CTF can offer shops and free upgrades after a defeat or between
+rounds. Between rounds, the winner announcement and scoreboard play before the shop
+opens. The host can also choose when the difficulty director reapplies scaling
+to bots. A respawn can update one bot while the others finish their fights.
 
 The wave countdown has a dark background for visibility against the sky. The
 host’s difficulty readout stays visible through battery breaks, including while
@@ -189,7 +228,7 @@ Choose **Open slot** in the lobby or under **Pause → Players** to reserve a se
 
 **Settings → Mod settings → Friendly Progression** has independent **Cosmetic progression** and **Non-cosmetic progression** checkboxes. Each profile earns one token every 10 campaign levels cleared, 10 Arena matches won or 10 Survival batteries survived. The three counters carry over independently between sessions for named profiles. Spend a token on **Roll cosmetic** or **Roll upgrade** in **Settings → Profiles** or in the player's lobby entry. Each draw gives something the profile has yet to unlock. Players share the upgrades their profiles bring to a map at its start. Turning cosmetic progression off restores the original outfit and weapon selections.
 
-**Save game** in the pause menu offers six manual slots on the host’s machine. **Load game** is available from the main menu, lobby and pause menu. Each card shows a camera preview, mode, map and save time. **Continue** opens the autosave, updated at level entry, campaign checkpoints and Arena deployments. Loading a lobby game restores its settings and roster and shows the save slot at the top. The host can reassign seats before pressing **Continue Game**. Each seat keeps the weapons in its hands and on its belt, including weapons picked up during play. Manual campaign saves restore authored actors and objective progress. Loading an Arena fight restarts its round with the saved scores and match setup. A save made in a shop reopens that shop.
+**Save game** in the pause menu offers six manual slots on the host’s machine. **Load game** is available from the main menu, lobby and pause menu. Each card shows a camera preview, mode, map and save time. **Delete** removes the selected card after confirmation. **Honour mode** in Hosting options disables manual saves and autosaves for the run. **Continue** opens the autosave, updated at level entry, campaign checkpoints and Arena deployments. Loading a lobby game restores its settings and roster and shows the save slot at the top. The host can reassign seats before pressing **Continue Game**. Each seat keeps the weapons in its hands and on its belt, including weapons picked up during play. Manual campaign saves restore authored actors and objective progress. Loading an Arena fight restarts its round with the saved scores and match setup. A save made in a shop reopens that shop.
 
 Bots appear in the
 same roster, with host-managed names, teams and removal, but have no controller

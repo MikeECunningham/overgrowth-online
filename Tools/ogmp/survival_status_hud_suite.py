@@ -40,7 +40,7 @@ def survival_status_hud(ctx):
     _code(host, "LobbyBeginHost();")
     _join_pad(host, 0, 2)
     _code(host, f'SetControllerPlayer(0);LobbySetSelection("survival","","{SANDBOX_MAP}",false);'
-          'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_free_buffs",0);'
+          'LobbySetModeSetting("progression",1);LobbySetModeSetting("progression_shared",0);LobbySetModeSetting("progression_free_buffs",0);'
           'LobbySetModeSetting("progression_shop",1);LobbySetModeSetting("progression_timer",0);LobbyStart();')
     _ready(host, SANDBOX_MAP)
     seats = sorted(_rows(host), key=lambda row: row["local_index"])

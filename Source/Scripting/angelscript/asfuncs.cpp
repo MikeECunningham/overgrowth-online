@@ -1770,21 +1770,36 @@ static int GetScreenHeight() {
 
 // Lobby screens are one-based. HUD images use bottom-left window pixels,
 // even when a split view renders at a different internal resolution.
-static bool ProjectToLocalScreen(int screen, const vec3& point, float inset, vec2& pixel, bool check_occlusion) {
+static bool ProjectToLocalScreen(int screen, const vec3& point, float inset, vec2& pixel, bool check_occlusion, bool edge_marker) {
     Engine* engine = Engine::Instance();
     const int views = static_cast<int>(engine->RenderedViewCount());
     if (screen < 1 || screen > views || screen > ActiveCameras::NumCameras() || ActiveCameras::GetID() == ActiveCameras::kPreviewCameraId) return false;
     Camera* cam = ActiveCameras::GetCamera(screen - 1);
-    const vec3 eye = cam->GetPos();
-    if (dot(point - eye, cam->GetFacing()) <= 0.0f) return false;
-    const vec3 projected = cam->ProjectPoint(point);
-    if (!(projected.z() > 0.0f && projected.z() <= 1.0f)) return false;
+    const vec3 eye = cam->GetPos(), delta = point - eye;
     const auto rect = LocalViewports::ForPlayer(screen - 1, views);
     const auto& dims = Graphics::Instance()->window_dims;
-    pixel = vec2(rect.left * dims[0] + projected.x() * (rect.right - rect.left),
-                 rect.bottom * dims[1] + projected.y() * (rect.top - rect.bottom));
-    if (pixel.x() < rect.left * dims[0] + inset || pixel.x() > rect.right * dims[0] - inset ||
-        pixel.y() < rect.bottom * dims[1] + inset || pixel.y() > rect.top * dims[1] - inset) return false;
+    const vec2 center((rect.left + rect.right) * dims[0] * .5f, (rect.bottom + rect.top) * dims[1] * .5f);
+    const vec2 extent((rect.right - rect.left) * dims[0] * .5f - inset, (rect.top - rect.bottom) * dims[1] * .5f - inset);
+    if (extent.x() <= 0 || extent.y() <= 0) return false;
+    if (dot(delta, cam->GetFacing()) > 0) {
+        const vec3 projected = cam->ProjectPoint(point);
+        if (!(projected.z() > 0 && projected.z() <= 1)) return false;
+        pixel = vec2(rect.left * dims[0] + projected.x() * (rect.right - rect.left),
+                     rect.bottom * dims[1] + projected.y() * (rect.top - rect.bottom));
+        const vec2 offset = pixel - center;
+        const float outside = std::max(std::abs(offset.x()) / extent.x(), std::abs(offset.y()) / extent.y());
+        if (outside > 1) {
+            if (!edge_marker) return false;
+            pixel = center + offset / outside;
+        }
+    } else {
+        if (!edge_marker) return false;
+        const float side = dot(delta, cross(cam->GetFacing(), cam->GetUpVector()));
+        // Behind the viewer reads as down. Blend toward a side as the target moves around them.
+        const float behind = std::min(-.001f, dot(delta, cam->GetFacing()));
+        const vec2 direction(side, behind);
+        pixel = center + direction / std::max(std::abs(side) / extent.x(), -behind / extent.y());
+    }
     SceneGraph* scene = engine->GetSceneGraph();
     return !check_occlusion || (scene && scene->bullet_world_ && !scene->bullet_world_->CheckRayCollision(eye, point));
 }
@@ -1798,7 +1813,7 @@ static const vec3& GetBloodTint() {
 }
 
 void AttachScreenWidth(ASContext* context) {
-    context->RegisterGlobalFunction("bool ProjectToLocalScreen(int screen, const vec3 &in point, float inset, vec2 &out pixel, bool check_occlusion = false)", asFUNCTION(ProjectToLocalScreen), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool ProjectToLocalScreen(int screen, const vec3 &in point, float inset, vec2 &out pixel, bool check_occlusion = false, bool edge_marker = false)", asFUNCTION(ProjectToLocalScreen), asCALL_CDECL);
     context->RegisterGlobalFunction("int GetScreenWidth()", asFUNCTION(GetScreenWidth), asCALL_CDECL);
     context->RegisterGlobalFunction("int GetScreenHeight()", asFUNCTION(GetScreenHeight), asCALL_CDECL);
 }
@@ -2313,6 +2328,10 @@ int ASDebugDrawRibbon2(int lifespan_int) {
     return DebugDraw::Instance()->AddRibbon(lifespan);
 }
 
+static int ASDebugDrawColorRibbon(int lifespan) {
+    return DebugDraw::Instance()->AddRibbon(LifespanFromInt(lifespan), _DD_COLOR);
+}
+
 void ASAddDebugDrawRibbonPoint(int which, vec3 pos, vec4 color, float width) {
     DebugDrawElement* element = DebugDraw::Instance()->GetElement(which);
     DebugDrawRibbon* ribbon = (DebugDrawRibbon*)element;
@@ -2414,6 +2433,8 @@ void AttachDebugDraw(ASContext* context) {
                                     asFUNCTION(ASDebugDrawRibbon), asCALL_CDECL);
     context->RegisterGlobalFunction("int DebugDrawRibbon(int lifespan)",
                                     asFUNCTION(ASDebugDrawRibbon2), asCALL_CDECL);
+    context->RegisterGlobalFunction("int DebugDrawColorRibbon(int lifespan)",
+                                    asFUNCTION(ASDebugDrawColorRibbon), asCALL_CDECL);
     context->RegisterGlobalFunction("void AddDebugDrawRibbonPoint(int which, vec3 pos, vec4 color, float width)",
                                     asFUNCTION(ASAddDebugDrawRibbonPoint), asCALL_CDECL);
     context->RegisterGlobalFunction("int DebugDrawLines(const array<vec3> &vertices, vec4 color, int lifespan)",
@@ -5648,6 +5669,34 @@ static vec3 ASGetNavPointPos(vec3 point) {
     }
 }
 
+static CScriptArray* ASGetReachableNavPerimeter(vec3 origin, vec3& center, vec3& half_extent) {
+    auto* engine = asGetActiveContext()->GetEngine();
+    auto* array = CScriptArray::Create(engine->GetTypeInfoByDecl("array<vec3>"), asUINT(0));
+    center = origin;
+    half_extent = vec3(0.f);
+    if (auto* nav = the_scenegraph->GetNavMesh()) {
+        vec3 area_min = origin, area_max = origin;
+        int solid_objects = 0;
+        for (auto* obj : the_scenegraph->GetObjectsOfType(_env_object)) {
+            auto* env = static_cast<EnvObject*>(obj);
+            if (!obj->enabled_ || obj->exclude_from_save || !env->bullet_object_ || env->no_navmesh) continue;
+            ++solid_objects;
+            for (int i = 0; i < Box::NUM_POINTS; ++i) {
+                vec3 corner = obj->GetTransform() * obj->box_.GetPoint(i);
+                for (int axis : {0,2}) {
+                    area_min[axis] = std::min(area_min[axis],corner[axis]);
+                    area_max[axis] = std::max(area_max[axis],corner[axis]);
+                }
+            }
+        }
+        if (solid_objects < 3) area_max = area_min;
+        auto points = nav->ReachablePerimeter(origin, area_min, area_max, center, half_extent);
+        array->Reserve(points.size());
+        for (auto& p : points) array->InsertLast(&p);
+    }
+    return array;
+}
+
 static void NavPathConstructor(void* memory) {
     new (memory) NavPath();
 }
@@ -5727,6 +5776,7 @@ void AttachNavMesh(ASContext* context) {
     context->RegisterGlobalFunction("vec3 NavRaycast(vec3 start, vec3 end)", asFUNCTION(ASNavRaycast), asCALL_CDECL);
     context->RegisterGlobalFunction("vec3 NavRaycastSlide(vec3 start, vec3 end, int depth)", asFUNCTION(ASNavRaycastSlide), asCALL_CDECL);
     context->RegisterGlobalFunction("NavPoint GetNavPoint(vec3)", asFUNCTION(ASGetNavPoint), asCALL_CDECL);
+    context->RegisterGlobalFunction("array<vec3>@ GetReachableNavPerimeter(vec3 origin, vec3 &out center, vec3 &out half_extent)", asFUNCTION(ASGetReachableNavPerimeter), asCALL_CDECL);
     context->RegisterGlobalFunction("vec3 GetNavPointPos(vec3)", asFUNCTION(ASGetNavPointPos), asCALL_CDECL);
 }
 
@@ -6376,6 +6426,8 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("float ProgressionDamageMultiplier(int rank)", asFUNCTION(FriendlyProgression::DamageMultiplier), asCALL_CDECL);
     context->RegisterGlobalFunction("float ProgressionFallDamageMultiplier(int rank)", asFUNCTION(FriendlyProgression::FallDamageMultiplier), asCALL_CDECL);
     context->RegisterGlobalFunction("float ProgressionAttackMultiplier(int attacker_id, bool flesh)", asFUNCTION(FriendlyProgression::AttackMultiplier), asCALL_CDECL);
+    context->RegisterGlobalFunction("float ProgressionThrowDistance(int rank)", asFUNCTION(FriendlyProgression::ThrowDistanceMultiplier), asCALL_CDECL);
+    context->RegisterGlobalFunction("float ProgressionThrowSpeed(int rank)", asFUNCTION(FriendlyProgression::ThrowSpeedMultiplier), asCALL_CDECL);
     context->RegisterGlobalFunction("float ProgressionSpeedMultiplier(int rank)", asFUNCTION(FriendlyProgression::SpeedMultiplier), asCALL_CDECL);
     context->RegisterGlobalFunction("float ProgressionStealthRange(int rank)", asFUNCTION(FriendlyProgression::StealthRangeMultiplier), asCALL_CDECL);
     context->RegisterGlobalFunction("vec2 ProgressionLayoutArenaScore(float, float, float, float)", asFUNCTION(ProgressionUI::LayoutArenaScore), asCALL_CDECL);
@@ -6393,6 +6445,16 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("void ProgressionReportRecovery(int victim)", asFUNCTION(FriendlyProgression::ReportRecovery), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionCheckpoint(int checkpoint = 0, int source = -1)", asFUNCTION(FriendlyProgression::Checkpoint), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionResetAttempt()", asFUNCTION(FriendlyProgression::ResetAttempt), asCALL_CDECL);
+    context->RegisterGlobalFunction("int CompetitiveRound()", asFUNCTION(MatchScore::CompetitiveRound), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool CompetitiveRoundLive()", asFUNCTION(MatchScore::CompetitiveRoundLive), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool CompetitiveTeamsReady()", asFUNCTION(MatchScore::CompetitiveTeamsReady), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool CompetitiveSeatAlive(int seat)", asFUNCTION(MatchScore::CompetitiveSeatAlive), asCALL_CDECL);
+    context->RegisterGlobalFunction("bool CompetitiveAvatarDefeated(int avatar)", asFUNCTION(MatchScore::ConfirmedDefeat), asCALL_CDECL);
+    context->RegisterGlobalFunction("void SetCTFSpawnBase(int team, const vec3 &in position, float radius)", asFUNCTION(MatchScore::SetCTFSpawnBase), asCALL_CDECL);
+    context->RegisterGlobalFunction("void EndCTFDefenseRound(int team)", asFUNCTION(MatchScore::EndCTFDefenseRound), asCALL_CDECL);
+    context->RegisterGlobalFunction("void CTFBasesReady()", asFUNCTION(MatchScore::CTFBasesReady), asCALL_CDECL);
+    context->RegisterGlobalFunction("void CreditCTFCapture(int team, int player_id)", asFUNCTION(MatchScore::CreditCTFCapture), asCALL_CDECL);
+    context->RegisterGlobalFunction("void CreditCTFReturn(int player_id)", asFUNCTION(MatchScore::CreditCTFReturn), asCALL_CDECL);
     context->RegisterGlobalFunction("void SetScoreboardObjective(const string &in description)", asFUNCTION(MatchScore::SetObjective), asCALL_CDECL);
     context->RegisterGlobalFunction("void ReportMatchRecovery(int victim)", asFUNCTION(MatchScore::Recover), asCALL_CDECL);
     context->RegisterGlobalFunction("void ReportMatchDefeat(int victim, int source, const array<int> &in assists)", asFUNCTION(ReportMatchDefeat), asCALL_CDECL);
@@ -6429,6 +6491,7 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("void Online_FreezeSurvivalEnemy(int avatar, bool allow_weapons = true)", asFUNCTION(AS_FreezeSurvivalEnemy), asCALL_CDECL);
     context->RegisterGlobalFunction("int Online_PrepareSurvivalObject(const string &in path, const vec3 &in parking)", asFUNCTION(AS_PrepareSurvivalObject), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_DeploySurvivalObject(int id, const vec3 &in position)", asFUNCTION(AS_DeploySurvivalObject), asCALL_CDECL);
+    context->RegisterGlobalFunction("void Online_DropSurvivalWeapons(int character)", asFUNCTION(SurvivalEquipment::DropWeapons), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_RecallSurvivalWeapons()", asFUNCTION(SurvivalEquipment::RecallDroppedWeapons), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionCampaignLoop()", asFUNCTION(AS_ProgressionCampaignLoop), asCALL_CDECL);
     context->RegisterGlobalFunction("void ProgressionArenaLoadouts()", asFUNCTION(AS_ProgressionArenaLoadouts), asCALL_CDECL);

@@ -68,7 +68,7 @@ std::string Key(Online* online, const std::string& key) {
 bool SampleWipes(Online* online, ChallengeRuntimeState& state) {
     // Survival can have several independent teams and overlapping waves.
     // Its wave director reports the loss after the last team falls.
-    if (online->IsSurvivalMode() || online->IsDeathmatch()) return false;
+    if (online->IsSurvivalMode() || online->IsCompetitive()) return false;
     SceneGraph* graph = Engine::Instance()->GetSceneGraph();
     MovementObject* reference = ChallengeActor(graph, online->ChallengeReferenceAvatar());
     if (!reference) return false;
@@ -114,7 +114,7 @@ void Online::CaptureEnemyDifficulty(bool new_match) {
     if (Playable(this)) SampleWipes(this, state);
     CampaignDifficulty::Sample sample;
     for (const auto& row : online_session->player_states) {
-        if ((!row.second.connected && !row.second.is_bot) || (!IsDeathmatch() && !CampaignPlayerOnMainTeam(row.first))) continue;
+        if ((!row.second.connected && !row.second.is_bot) || (!IsCompetitive() && !CampaignPlayerOnMainTeam(row.first))) continue;
         if (row.second.is_bot) ++sample.bots;
         else ++sample.humans;
     }
@@ -124,7 +124,7 @@ void Online::CaptureEnemyDifficulty(bool new_match) {
     sample.base = std::max(0.f, std::min(1.f, config["game_difficulty"].toNumber<float>()));
     if (DifficultyScalingEnabled()) {
         sample.pressure = new_match ? ModeChallengeGeneralPressure() : ModeChallengePressure();
-        sample.stats = (CoopCampaign() || IsSurvivalMode() || IsDeathmatch()) && config["campaign_mp_scaling"].toBool();
+        sample.stats = (CoopCampaign() || IsSurvivalMode() || IsCompetitive()) && config["campaign_mp_scaling"].toBool();
         sample.ai = config["campaign_ai_scaling"].toBool();
         sample.ai_rate = std::max(0, std::min(4, config["campaign_ai_scaling_rate"].toNumber<int>()));
         sample.ai = sample.ai && sample.ai_rate != 0;
@@ -193,7 +193,7 @@ void Online::DescribeChallengeHUD(Json::Value& result) const {
     result["completion_award"] = preview.completion_award; result["wipe_award"] = preview.wipe_award;
     result["rates"]["time"] = settings.time_rate; result["rates"]["completion"] = settings.round_rate;
     result["rates"]["performance"] = settings.performance_rate;
-    result["completion_supported"] = session && (IsCampaignPlayMode() || lobby_mode_ == "com-wolfire-arena" || IsSurvivalMode() || IsDeathmatch());
+    result["completion_supported"] = session && (IsCampaignPlayMode() || lobby_mode_ == "com-wolfire-arena" || IsSurvivalMode() || IsCompetitive());
     result["preview_basis"] = preview.pending ? "After the current win; no extra time, party defeat or level/match award" : "Same pressure; no unfinished encounter award";
     Engine* engine = Engine::Instance();
     SceneGraph* graph = engine->GetSceneGraph();
@@ -220,10 +220,10 @@ void Online::ChallengeEncounterBegin(const std::string& key) {
         mode_challenge_state->restored_foes.clear();
     }
     mode_challenge_state->encounter = incoming;
-    if (IsSurvivalMode() || IsDeathmatch()) mode_challenge_state->wipe_tracker.latched = false;
+    if (IsSurvivalMode() || IsCompetitive()) mode_challenge_state->wipe_tracker.latched = false;
 }
 void Online::ChallengeEncounterWipe(const std::string& key) {
-    if (!Playable(this) || (!IsSurvivalMode() && !IsDeathmatch()) || key.empty() || key.size() > 512) return;
+    if (!Playable(this) || (!IsSurvivalMode() && !IsCompetitive()) || key.empty() || key.size() > 512) return;
     if (!mode_challenge_state) ResetModeChallenge();
     auto& state = *mode_challenge_state;
     if (state.wipe_tracker.latched) return;
@@ -240,7 +240,7 @@ void Online::ChallengeEncounterWin(const std::string& key) {
 }
 void Online::ChallengeCompletion(const std::string& key) {
     if (!Playable(this) || key.empty() || key.size() > 512) return;
-    if (!IsCampaignPlayMode() && lobby_mode_ != "com-wolfire-arena" && !IsSurvivalMode() && !IsDeathmatch()) return;
+    if (!IsCampaignPlayMode() && lobby_mode_ != "com-wolfire-arena" && !IsSurvivalMode() && !IsCompetitive()) return;
     if (!mode_challenge_state) ResetModeChallenge();
     SampleWipes(this, *mode_challenge_state);
     if (mode_challenge_state->progress.Completion(Key(this, key), Settings(this))) BroadcastLobby();
@@ -272,7 +272,7 @@ void Online::UpdateModeChallenge(SceneGraph* graph) {
     }
     state.progress.Advance(elapsed, settings);
     // Modes without authored round/goal events use the current combat group.
-    bool authored = IsSurvivalMode() || IsDeathmatch();
+    bool authored = IsSurvivalMode() || IsCompetitive();
     if (IsCampaignPlayMode()) for (Object* object : graph->hotspots_)
         if (static_cast<Hotspot*>(object)->GetScriptFile().find("overgrowth_level") != std::string::npos) { authored = true; break; }
     const auto encounter = state.progress.Data().encounters.find(state.encounter);

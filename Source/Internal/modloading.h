@@ -75,6 +75,7 @@ class ModInstance {
         size_t ChoiceCount(bool survival) const { return survival ? choices.size() : all_mode_choices; }
         bool IsSeed() const { return choices.empty(); }
         int default_value = 0;
+        int even_team_default = -1;
         bool live = false;
     };
 

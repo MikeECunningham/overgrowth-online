@@ -105,7 +105,8 @@ Json::Value Snapshot(Scope scope) {
     Json::Value mods(Json::objectValue);
     for (const auto* mod : ModLoading::Instance().GetMods())
         if (mod->IsActive() && !Version(*mod, scope).empty() &&
-            (scope != Scope::Save || mod->session.feature != "survival" || Online::Instance()->IsSurvivalMode()))
+            (scope != Scope::Save || mod->session.feature != "survival" || Online::Instance()->IsSurvivalMode()) &&
+            (scope != Scope::Save || mod->session.feature != "ctf" || Online::Instance()->IsCTF()))
             mods[mod->id.str()] = Section(*mod, scope);
     return mods;
 }
@@ -266,31 +267,32 @@ void MigrateSave(Json::Value& save) {
             runtime["profile_completion"] = 0u;
         }
     }
-    // Numeric weapon unlocks in earlier saves map to their categories during
-    // restore. Pending hands keep their first eligible category in draw order.
-    if (mods[id]["version"] == "2" || mods[id]["version"] == "3" || mods[id]["version"] == "4" ||
-        mods[id]["version"] == "5" || mods[id]["version"] == "6" || mods[id]["version"] == "7" || mods[id]["version"] == "8") {
-        mods[id]["version"] = "9";
-        return;
-    }
-    if (mods[id]["version"] != "1") return;
-    auto& rules = save["rules"];
-    if (!rules.isObject() || !rules["mode_settings"].isObject()) return;
-    auto& settings = rules["mode_settings"];
-    for (const auto& mode : settings.getMemberNames()) {
-        auto& prefs = settings[mode];
-        if (!prefs.isObject() || !prefs.isMember("progression_combat")) continue;
-        const auto& combat = prefs["progression_combat"];
-        // Leave malformed values for the normal save validator to reject.
-        if (!combat.isInt() || (combat.asInt() != 0 && combat.asInt() != 1)) continue;
-        if (mode == "com-wolfire-arena") {
-            prefs["progression_gain_kill"] = 1 - combat.asInt();
-            prefs["progression_gain_damage"] = combat.asInt();
-            prefs["progression_loss_damage"] = combat.asInt();
+    const auto& version = mods[id]["version"];
+    if (!version.isString()) return;
+    const std::string previous = version.asString();
+    if (previous.size() != 1 || previous[0] < '1' || previous[0] > '9') return;
+    if (mode_options.isObject()) for (const auto& mode : mode_options.getMemberNames()) {
+        auto& prefs = mode_options[mode];
+        if (!prefs.isObject()) continue;
+        if (previous == "1" && prefs.isMember("progression_combat")) {
+            const auto& combat = prefs["progression_combat"];
+            // Leave malformed values for the normal save validator to reject.
+            if (!combat.isInt() || (combat.asInt() != 0 && combat.asInt() != 1)) continue;
+            if (mode == "com-wolfire-arena") {
+                prefs["progression_gain_kill"] = 1 - combat.asInt();
+                prefs["progression_gain_damage"] = combat.asInt();
+                prefs["progression_loss_damage"] = combat.asInt();
+            }
+            prefs.removeMember("progression_combat");
         }
-        prefs.removeMember("progression_combat");
+        // Old lobbies stored only explicit choices. Preserve the wallet and
+        // earning rules a running progression game used when its card was saved.
+        if (prefs.get("progression", 0) == 1) {
+            for (const char* key : {"progression_shared", "progression_gain_damage", "progression_gain_round", "progression_gain_match"})
+                if (!prefs.isMember(key)) prefs[key] = 0;
+        }
     }
-    mods[id]["version"] = "9";
+    mods[id]["version"] = "10";
 }
 
 void KeepLobbyEdits(Json::Value& mods) {

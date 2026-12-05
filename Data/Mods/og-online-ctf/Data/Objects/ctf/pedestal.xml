@@ -1,0 +1,8 @@
+<?xml version="1.0" ?>
+<Object>
+    <Model>Data/Models/Buildings/basics/soft_disk.obj</Model>
+    <ColorMap>Data/Textures/Buildings/detail_textures/smooth_rock_c.tga</ColorMap>
+    <NormalMap>Data/Textures/blank_TS_white_n.tga</NormalMap>
+    <ShaderName>cubemap</ShaderName>
+    <flags double_sided="true" no_collision="true"/>
+</Object>

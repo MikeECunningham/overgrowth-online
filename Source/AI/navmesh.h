@@ -70,6 +70,8 @@ class NavMesh {
     vec3 RayCast(const vec3 &start, const vec3 &end);
     vec3 RayCastSlide(const vec3 &start, const vec3 &end, int depth);
     NavPoint GetNavPoint(const vec3 &point);
+    std::vector<vec3> ReachablePerimeter(const vec3& origin, const vec3& area_min, const vec3& area_max,
+                                         vec3& center, vec3& half_extent);
 
     const rcMeshLoaderObj *getCollisionMesh() const;
     const dtNavMesh *getNavMesh() const;

@@ -146,6 +146,8 @@ void Level::Initialize(SceneGraph* scenegraph, GUI* gui) {
         level_script = "survival.as";
     } else if (scenegraph->bullet_world_ && Online::Instance()->IsActive() && Online::Instance()->IsDeathmatch()) {
         level_script = "deathmatch.as";
+    } else if (scenegraph->bullet_world_ && Online::Instance()->IsActive() && Online::Instance()->IsCTF()) {
+        level_script = "capture_the_flag.as";
     } else if (Online::Instance()->IsActive() && (level_script == "multi_arena.as" || level_script == "arena_level.as")) {
         LOGI << "Overgrowth Online: " << level_script << " -> online_arena.as" << std::endl;
         level_script = "online_arena.as";
@@ -253,6 +255,7 @@ void Level::Initialize(SceneGraph* scenegraph, GUI* gui) {
 
         as_context.as_funcs.hotspot_exit = ctx->RegisterExpectedFunction("void HotspotExit(string event, MovementObject @mo)", false);
         as_context.as_funcs.hotspot_enter = ctx->RegisterExpectedFunction("void HotspotEnter(string event, MovementObject @mo)", false);
+        as_context.as_funcs.before_session_save = ctx->RegisterExpectedFunction("void BeforeSessionSave()", false);
         as_context.as_funcs.receive_message = ctx->RegisterExpectedFunction("void ReceiveMessage(string message)", false);
         as_context.as_funcs.draw_gui = ctx->RegisterExpectedFunction("void DrawGUI()", false);
         as_context.as_funcs.draw_gui2 = ctx->RegisterExpectedFunction("void DrawGUI2()", false);
@@ -568,6 +571,12 @@ void Level::SetWeatherSky(const std::string& dome) {
         }
     }
     Message("oo_sky_set " + sky->dome_texture_name);
+}
+
+void Level::BeforeSessionSave() {
+    for (const auto& script : as_contexts_)
+        if (script.ctx->HasFunction(script.as_funcs.before_session_save))
+            script.ctx->CallScriptFunction(script.as_funcs.before_session_save);
 }
 
 void Level::Message(const std::string& msg) {

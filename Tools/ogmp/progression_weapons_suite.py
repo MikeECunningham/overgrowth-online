@@ -67,11 +67,6 @@ def progression_starting_weapons(ctx):
                              pos=[0, 5, 0], teams="weapon_xp_fixture")["object_id"]
     _code(host, f'for(int k=0;k<100;++k){{ProgressionReportHit({enemy},{hero},0,true);'
           'ProgressionCheckpoint();ProgressionResetAttempt();} ProgressionBeginShop(false);')
-    for peer, player in ((host, p1), (guest, p2)):
-        wait(lambda peer=peer, player=player: peer.bridge.call("progression", actor=player)["view"].get("shop_open"),
-             "weapon shop reaches owner")
-        assert peer.bridge.call("progression", actor=player, action="buy", key="dagger")["submitted"]
-    assert host.bridge.call("progression", actor=p1, action="buy", key="spear")["submitted"]
     # Seed ordinary editor-linked campaign starters, as authored levels do.
     # The host's selected full loadout replaces sword+knife. The guest adds
     # its purchased dagger to its supplied knife, in a different sheath/hand.
@@ -83,7 +78,17 @@ def progression_starting_weapons(ctx):
     starting_defaults = equipment(host, p1)
     assert [name for name, _ in starting_defaults] == ["dogsword.xml", "rabbit_knife.xml"], starting_defaults
     for peer, player in ((host, p1), (guest, p2)):
+        wait(lambda peer=peer, player=player: peer.bridge.call("progression", actor=player)["view"].get("shop_open"),
+             "weapon shop reaches owner")
+        assert peer.bridge.call("progression", actor=player, action="buy", key="dagger")["submitted"]
+    assert host.bridge.call("progression", actor=p1, action="buy", key="spear")["submitted"]
+    for peer, player in ((host, p1), (guest, p2)):
         assert peer.bridge.call("progression", actor=player, action="ready")["submitted"]
+    # Starting loadouts are applied at deployment. A live equipment edit only
+    # changes the requested socket, even if the fighter is carrying a pickup.
+    _code(host, 'level.SendMessage("reset");')
+    _skip(host)
+    freeze()
     wait_match("campaign starters replaced and dual daggers replicated")
     def starters_hidden():
         for peer in peers:

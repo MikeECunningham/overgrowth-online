@@ -3,17 +3,17 @@
     <Id>og-online-scaling</Id>
     <Name>Difficulty Scaling</Name>
     <Author>Overgrowth Online</Author>
-    <Description>Spend a difficulty budget on enemy endurance, damage, combat training, armor, weapons and campaign reinforcements. Party size and encounter pressure set the budget. Survival spends it alongside its wave budget. The AI scaling rate also adjusts hostile fighters in compatible versions of Overhaul, Dynamic AI Aggression and Smarter Deaths when installed. The host selects rates in Difficulty. Peers match the active mods and their network schemas. Session saves preserve settings and encounter pressure.</Description>
+    <Description>Spend a difficulty budget on enemy endurance, damage, throwing range and speed, combat training, armor, weapons and campaign reinforcements. Party size and encounter pressure set the budget. Survival spends it alongside its wave budget. The AI scaling rate also adjusts hostile fighters in compatible versions of Overhaul, Dynamic AI Aggression and Smarter Deaths when installed. The host selects rates in Difficulty. Peers match the active mods and their network schemas. Session saves preserve settings and encounter pressure.</Description>
     <Category>Gameplay</Category>
     <Thumbnail>Data/Images/og-online-scaling.jpg</Thumbnail>
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <SupportedVersion>0.41.36</SupportedVersion>
     <EnabledByDefault>true</EnabledByDefault>
     <SupportsOnline>true</SupportsOnline>
     <NeedsRestart>false</NeedsRestart>
     <LevelHookFile>Data/Scripts/scaling_ai_adapters.as</LevelHookFile>
     <LevelHookFile>Data/Scripts/scaling_overhaul_xp.as</LevelHookFile>
-    <Session feature="scaling" network_version="4" save_version="1">
+    <Session feature="scaling" network_version="5" save_version="1">
         <OnlineAdapter mod="crxhvrd-overhaul" version="0.41.36"/>
         <OnlineAdapter mod="com-dynamicai" version="1.5.1"/>
         <OnlineAdapter mod="seans-smarter-deaths" version="1.2.5" host_level_hooks="true"/>
@@ -30,7 +30,7 @@
             <Choice>Brisk</Choice>
             <Choice>Nightmare</Choice>
         </LobbySetting>
-        <LobbySetting key="challenge_round" label="Level or match completion" description="Increase enemy difficulty after a campaign level, Arena match, Survival battery or deathmatch." default="2" live="true" placement="difficulty" modes="campaign,arena,survival,deathmatch">
+        <LobbySetting key="challenge_round" label="Level or match completion" description="Increase difficulty after a campaign level, Arena match, Survival battery, or round of Deathmatch or Capture the Flag." default="2" live="true" placement="difficulty" modes="campaign,arena,survival,deathmatch,ctf">
             <Choice>Off</Choice>
             <Choice>Gentle</Choice>
             <Choice>Standard</Choice>
@@ -49,6 +49,12 @@
             <Choice>Standard</Choice>
             <Choice>Brisk</Choice>
             <Choice>Nightmare</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-scaling.competitive_death" label="Update scaling on respawn" description="Apply current difficulty pressure to a bot when it respawns." modes="deathmatch,ctf" default="0">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-scaling.competitive_round" label="Update scaling between rounds" description="Count competitive round outcomes and refresh bot difficulty for the next round." modes="deathmatch,ctf" default="1">
+            <Choice>Off</Choice><Choice>On</Choice>
         </LobbySetting>
     </Session>
 </Mod>

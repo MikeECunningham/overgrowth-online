@@ -1,0 +1,38 @@
+<Mod>
+    <Id>og-online-ctf</Id>
+    <Name>Capture the Flag</Name>
+    <Author>Overgrowth Online</Author>
+    <Description>Raid opposing standards and carry them to a friendly capture point. Build mode supports team bases, capture points and combined pedestals. The host resolves pickups, captures and shared returns, and sends objective state to guests and save cards.</Description>
+    <Thumbnail>Data/Images/ctf.jpg</Thumbnail><Category>Gameplay</Category><Version>1.1</Version>
+    <SupportedVersion>0.41.36</SupportedVersion><EnabledByDefault>true</EnabledByDefault>
+    <SupportsOnline>true</SupportsOnline><NeedsRestart>false</NeedsRestart>
+    <Item category="Capture the Flag" title="Flag base" path="Data/Objects/ctf/base.xml" thumbnail="Data/Images/ctf-marker.png"/>
+    <Item category="Capture the Flag" title="Capture point" path="Data/Objects/ctf/capture.xml" thumbnail="Data/Images/ctf-marker.png"/>
+    <Item category="Capture the Flag" title="Flag base and capture point" path="Data/Objects/ctf/combined.xml" thumbnail="Data/Images/ctf-marker.png"/>
+    <Session feature="ctf" network_version="2" save_version="1">
+        <LobbySetting key="og-online-ctf.limit" label="Captures to win a round" modes="ctf" default="1">
+            <Choice>1</Choice><Choice>3</Choice><Choice>5</Choice><Choice>10</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-ctf.rounds" label="Rounds" modes="ctf" default="0">
+            <Choice>1</Choice><Choice>3</Choice><Choice>5</Choice><Choice>7</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-ctf.asymmetric" label="Asymmetric roles" modes="ctf" default="0">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-ctf.role" label="Role" modes="ctf" placement="team" depends_on="og-online-ctf.asymmetric" default="0" even_default="1">
+            <Choice>Defender</Choice><Choice>Attacker</Choice><Choice>Both</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-ctf.shuffle" label="Randomize roles each round" description="Off rotates the roles between teams. On shuffles the same set of roles after the first round." modes="ctf" depends_on="og-online-ctf.asymmetric" default="0">
+            <Choice>Off</Choice><Choice>On</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-ctf.defense_time" label="Time to defend" description="At time, the defending team with the fewest flags lost wins. Equal losses produce a draw." modes="ctf" depends_on="og-online-ctf.asymmetric" default="1">
+            <Choice>90 s</Choice><Choice>3 min</Choice><Choice>5 min</Choice>
+        </LobbySetting>
+        <LobbySetting key="og-online-ctf.enemy_marker" label="Mark enemy flag carriers" modes="ctf" default="1"><Choice>Off</Choice><Choice>On</Choice></LobbySetting>
+        <LobbySetting key="og-online-ctf.carried_only" label="Require a carrier to capture" modes="ctf" default="1"><Choice>Off</Choice><Choice>On</Choice></LobbySetting>
+        <LobbySetting key="og-online-ctf.flag_radius" label="Flag pickup and return radius" modes="ctf" default="1"><Choice>1 m</Choice><Choice>2 m</Choice><Choice>3 m</Choice><Choice>5 m</Choice></LobbySetting>
+        <LobbySetting key="og-online-ctf.capture_radius" label="Capture point radius" modes="ctf" default="1"><Choice>2 m</Choice><Choice>3 m</Choice><Choice>5 m</Choice><Choice>8 m</Choice></LobbySetting>
+        <LobbySetting key="og-online-ctf.base_radius" label="Base respawn protection" modes="ctf" default="1"><Choice>8 m</Choice><Choice>14 m</Choice><Choice>20 m</Choice><Choice>30 m</Choice></LobbySetting>
+        <LobbySetting key="og-online-ctf.pillar" label="Light pillar height" modes="ctf" default="2"><Choice>Off</Choice><Choice>3 m</Choice><Choice>6 m</Choice><Choice>10 m</Choice></LobbySetting>
+    </Session>
+</Mod>

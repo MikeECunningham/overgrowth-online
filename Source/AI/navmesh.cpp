@@ -60,9 +60,11 @@
 #include <DetourNavMeshQuery.h>
 
 #include <float.h>
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
+#include <unordered_set>
 #include <list>
 #include <iostream>
 
@@ -1119,6 +1121,88 @@ const rcMeshLoaderObj* NavMesh::getCollisionMesh() const {
 
 const dtNavMesh* NavMesh::getNavMesh() const {
     return sample_tile_mesh_.getNavMesh();
+}
+
+// Sample perimeter positions from the connected playing surface. Tile bounds
+// alone include disconnected scenery and can extend well past the last polygon.
+std::vector<vec3> NavMesh::ReachablePerimeter(const vec3& origin, const vec3& area_min, const vec3& area_max,
+                                              vec3& center, vec3& half_extent) {
+    center = origin;
+    half_extent = vec3(0.f);
+    const dtNavMesh* mesh = getNavMesh();
+    if (!loaded_ || !mesh) return {};
+    dtQueryFilter filter;
+    dtPolyRef first = 0;
+    const float search[] = {5.f, 16.f, 5.f};
+    sample_tile_mesh_.getNavMeshQuery()->findNearestPoly(origin.entries, search, &filter, &first, nullptr);
+    if (!first) return {};
+
+    std::vector<dtPolyRef> queue{first};
+    std::unordered_set<dtPolyRef> seen{first};
+    std::vector<vec3> candidates;
+    vec3 lo(FLT_MAX), hi(-FLT_MAX);
+    for (size_t i = 0; i < queue.size(); ++i) {
+        const dtMeshTile* tile;
+        const dtPoly* poly;
+        mesh->getTileAndPolyByRefUnsafe(queue[i], &tile, &poly);
+        if (!poly->flags) continue;
+        for (unsigned link = poly->firstLink; link != DT_NULL_LINK; link = tile->links[link].next) {
+            dtPolyRef neighbor = tile->links[link].ref;
+            if (neighbor && seen.insert(neighbor).second) queue.push_back(neighbor);
+        }
+        if (poly->getType() != DT_POLYTYPE_GROUND || !poly->vertCount) continue;
+        vec3 middle(0.f);
+        for (int v = 0; v < poly->vertCount; ++v) {
+            const float* p = &tile->verts[3 * poly->verts[v]];
+            for (int axis = 0; axis < 3; ++axis) {
+                lo[axis] = std::min(lo[axis], p[axis]);
+                hi[axis] = std::max(hi[axis], p[axis]);
+                middle[axis] += p[axis];
+            }
+        }
+        middle /= float(poly->vertCount);
+        candidates.push_back(middle);
+        // Wide polygons can cover an entire arena. Sample inside their edges too.
+        for (int v = 0; v < poly->vertCount; ++v) {
+            const float* a = &tile->verts[3 * poly->verts[v]];
+            const float* b = &tile->verts[3 * poly->verts[(v + 1) % poly->vertCount]];
+            candidates.push_back(middle * .15f + vec3(a[0]+b[0], a[1]+b[1], a[2]+b[2]) * .425f);
+        }
+    }
+    if (candidates.empty()) return {};
+    // Some levels bake the entire heightmap, including hundreds of metres of
+    // empty skirt beyond the authored arena. Use its playable footprint there.
+    const vec3 area = area_max - area_min;
+    if (area.x() > 12 && area.z() > 12 &&
+        ((hi.x()-lo.x()) > 1.8f*area.x() || (hi.z()-lo.z()) > 1.8f*area.z())) {
+        for (int axis : {0, 2}) {
+            float lower = std::max(lo[axis],area_min[axis]-2.f);
+            float upper = std::min(hi[axis],area_max[axis]+2.f);
+            if (upper-lower > 12.f) { lo[axis] = lower; hi[axis] = upper; }
+        }
+    }
+    center = (lo + hi) * .5f;
+    half_extent = (hi - lo) * .5f;
+    constexpr int slices = 64;
+    float errors[slices];
+    std::fill(errors, errors + slices, FLT_MAX);
+    vec3 points[slices];
+    for (const vec3& p : candidates) {
+        float x = (p.x() - center.x()) / std::max(1.f, half_extent.x());
+        float z = (p.z() - center.z()) / std::max(1.f, half_extent.z());
+        if (std::max(std::fabs(x),std::fabs(z)) > 1.0f) continue;
+        float angle = std::atan2(z, x);
+        int slice = (int(std::lround(angle * (slices / 6.283185307f))) + slices) % slices;
+        float error = std::fabs(std::max(std::fabs(x), std::fabs(z)) - .86f);
+        if (error < errors[slice]) {
+            errors[slice] = error;
+            points[slice] = p;
+        }
+    }
+    std::vector<vec3> result;
+    for (int i = 0; i < slices; ++i)
+        if (errors[i] != FLT_MAX) result.push_back(points[i]);
+    return result;
 }
 
 const rcPolyMesh* NavMesh::getPolyMesh() const {

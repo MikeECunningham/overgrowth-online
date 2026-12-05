@@ -4,7 +4,7 @@
 IMGUI@ imGUI;
 
 bool HasFocus() { return false; }
-bool CanGoBack() { return true; }
+bool CanGoBack() { return !CancelSaveCardConfirmation(); }
 
 void Initialize() {
     @imGUI = CreateIMGUI();
@@ -20,7 +20,9 @@ void Dispose() {
 void Update() {
     while(imGUI.getMessageQueueSize() > 0) {
         IMMessage@ msg = imGUI.getNextMessage();
-        if(msg.name == "save_back") this_ui.SendCallback("back");
+        if(msg.name == "save_back") {
+            if(!CancelSaveCardConfirmation()) this_ui.SendCallback("back");
+        }
         else SaveCardMessage(msg);
     }
     UpdateController();

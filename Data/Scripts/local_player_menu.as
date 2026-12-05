@@ -21,7 +21,10 @@ const int kVisibleTeamRows = 3;
 bool HasFocus() { return capture_input; }
 
 void MenuBack() {
-    if(save_cards_open) { BuildPlayerPauseMenu(); return; }
+    if(save_cards_open) {
+        if(!CancelSaveCardConfirmation()) BuildPlayerPauseMenu();
+        return;
+    }
     if(HasPopup()) {
         RemovePopup();
     } else if(personal_bot_name) {
@@ -527,7 +530,7 @@ void Update() {
             OpenSaveCards(message.name == "open_save_cards"); continue;
         }
         if(save_cards_open) {
-            if(message.name=="save_back" || message.name=="Back") BuildPlayerPauseMenu();
+            if(message.name=="save_back" || message.name=="Back") MenuBack();
             else SaveCardMessage(message);
             continue;
         }

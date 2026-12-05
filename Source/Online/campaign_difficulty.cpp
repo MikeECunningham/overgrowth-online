@@ -109,7 +109,7 @@ bool DifficultyTarget(Online* online, SceneGraph* graph, MovementObject* actor) 
     if (!actor || actor->controlled) return false;
     ScriptParams* params = actor->GetScriptParams();
     if (params->HasParam("Campaign Scaling Exempt") && params->ASGetInt("Campaign Scaling Exempt") != 0) return false;
-    if (online->IsDeathmatch()) return LobbyBot(online, actor->GetID());
+    if (online->IsCompetitive()) return LobbyBot(online, actor->GetID());
     if (online->IsSurvivalMode()) return params->HasParam("Survival Team");
     return OpposesMain(online, graph, actor);
 }
@@ -315,7 +315,11 @@ struct CampaignDifficultyState {
     };
     SceneGraph* graph = nullptr;
     std::map<std::pair<ObjectID, int>, Encounter> encounters;
-    std::map<ObjectID, std::array<float, 5>> applied;
+    struct AppliedScale {
+        std::array<float, 5> factors;
+        uint8_t throw_ranks;
+    };
+    std::map<ObjectID, AppliedScale> applied;
     std::map<ObjectID, int> director_credits;
     std::map<ObjectID, Equipment> gear;
     ObjectID gear_cursor = -1;
@@ -339,6 +343,11 @@ uint32_t LoadoutSeed(Online* online, MovementObject* actor) {
     auto* p = actor->GetScriptParams();
     if (p->HasParam("Survival Loadout Seed")) return p->ASGetInt("Survival Loadout Seed");
     if (p->HasParam("Campaign Scaling Seed")) return p->ASGetInt("Campaign Scaling Seed");
+    if (online->IsCompetitive()) {
+        PlayerState seat;
+        if (online->TryGetPlayerState(seat, actor->GetID()))
+            if (const auto* slot = online->GetLobbySlot(seat.player_id)) return slot->order;
+    }
     return online->GetOriginalID(actor->GetID());
 }
 int Loadout(Online* online, MovementObject* actor, const CampaignDifficulty::Sample& unit) {
@@ -776,8 +785,11 @@ void PublishArmor(Online* online, MovementObject* actor, int mask) {
     if (online->IsPlayerCharacter(actor->GetID()) && !LobbyBot(online, actor->GetID())) { values[0] = values[1] = values[2] = 1; values[3] = 0; }
     if (actor->ASHasVar("campaign_armor_regions")) actor->ASSetIntVar("campaign_armor_regions", mask);
     const float base = actor->ASHasVar("campaign_base_difficulty") ? actor->ASGetFloatVar("campaign_base_difficulty") : -1.f;
-    online->ReceiveCampaignScale(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base);
-    online->Send<OnlineMessages::CampaignScale>(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base);
+    const auto& scales = online->campaign_difficulty_state->applied;
+    auto it = scales.find(actor->GetID());
+    const uint8_t throws = it == scales.end() ? 0 : it->second.throw_ranks;
+    online->ReceiveCampaignScale(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base, throws);
+    online->Send<OnlineMessages::CampaignScale>(online->GetOriginalID(actor->GetID()), values[0], values[1], 1, values[3], mask, base, throws);
 }
 ObjectID AddArmorPiece(Online* online, SceneGraph* graph, MovementObject* actor, const ArmorTemplate& piece, int material = 0) {
     auto* rigged = actor->rigged_object();
@@ -882,7 +894,7 @@ void UpdateEquipment(Online* online, SceneGraph* graph, CampaignDifficultyState&
         bool inherited = actor->GetScriptParams()->HasParam("Campaign Weapon Issued");
         for (const auto& child : actor->rigged_object()->children) if (child.direct_ptr && child.direct_ptr->GetScriptParams()->HasParam("Campaign Armor Region")) inherited = true;
         if (!Hostile(online, graph, actor) || state.gear.count(actor->GetID())) continue;
-        const auto unit = survival ? online->EnemyDifficultyFor(actor->GetID()) : sample;
+        const auto unit = (survival || online->IsCompetitive()) ? online->EnemyDifficultyFor(actor->GetID()) : sample;
         if (!inherited && (held || (!unit.armor && !unit.weapons) || !ReadyForReinforcements(actor) || !Awake(actor) ||
             !actor->ASHasVar("time") || actor->ASGetFloatVar("time") <= 0 ||
             (!survival && NearestMainParty(online, graph, actor->position) > 55))) continue;
@@ -912,7 +924,7 @@ void UpdateEquipment(Online* online, SceneGraph* graph, CampaignDifficultyState&
             if (child.direct_ptr && child.direct_ptr->GetScriptParams()->HasParam("Progression Armor Region"))
                 reserved |= child.direct_ptr->GetScriptParams()->ASGetInt("Progression Armor Region");
         }
-        const auto unit = survival ? online->EnemyDifficultyFor(actor->GetID()) : sample;
+        const auto unit = (survival || online->IsCompetitive()) ? online->EnemyDifficultyFor(actor->GetID()) : sample;
         const int purchases = Loadout(online, actor, unit);
         if (purchases != gear.purchases || reserved != gear.reserved_regions) {
             gear.purchases = purchases;
@@ -1286,7 +1298,7 @@ std::string Online::CampaignWaitingText() {
 }
 
 bool Online::IsDifficultyEnemy(ObjectID id) {
-    if (!IsHosting() || (IsPlayerCharacter(id) && !(IsDeathmatch() && LobbyBot(this, id)))) return false;
+    if (!IsHosting() || (IsPlayerCharacter(id) && !(IsCompetitive() && LobbyBot(this, id)))) return false;
     SceneGraph* graph = Engine::Instance()->GetSceneGraph();
     return DifficultyTarget(this, graph, Actor(graph, id));
 }
@@ -1316,6 +1328,33 @@ float Online::EnemyTacticsBoost(ObjectID id) {
     return unit.ai ? std::min(1.f, .08f * unit.ai_rate * DifficultyDirector::Rank(plan, DifficultyDirector::Training)) : 0.f;
 }
 
+void Online::CompetitiveScalingBoundary(bool death, ObjectID avatar) {
+    if (!IsHosting() || !IsCompetitive() || !DifficultyScalingEnabled() ||
+        !ModeSetting(death ? "og-online-scaling.competitive_death" : "og-online-scaling.competitive_round")) return;
+    auto* graph = Engine::Instance()->GetSceneGraph();
+    if (!graph) return;
+    if (death) {
+        auto* actor = Actor(graph, avatar);
+        if (!actor || !LobbyBot(this, avatar)) return;
+        int humans = 0, bots = 0;
+        for (const auto& member : GetPlayerStates()) {
+            if (member.is_bot) ++bots;
+            else if (member.connected) ++humans;
+        }
+        auto* params = actor->GetScriptParams();
+        params->ASSetFloat("Competitive Spawn Pressure", ModeChallengePressure());
+        params->ASSetInt("Competitive Spawn Humans", std::max(1, humans));
+        params->ASSetInt("Competitive Spawn Bots", bots);
+    } else {
+        for (const auto& seat : GetPlayerStates()) {
+            auto* actor = Actor(graph, seat.object_id);
+            if (actor && actor->GetScriptParams()->HasParam("Competitive Spawn Pressure"))
+                actor->GetScriptParams()->ASRemove("Competitive Spawn Pressure");
+        }
+        CaptureEnemyDifficulty(true);
+    }
+}
+
 void Online::FreezeSurvivalEnemy(ObjectID id, bool allow_weapons) {
     if (!IsHosting() || !IsSurvivalMode() || !ModLoading::Instance().HasSessionFeature("scaling")) return;
     MovementObject* actor = Actor(Engine::Instance()->GetSceneGraph(), id);
@@ -1342,6 +1381,17 @@ void Online::FreezeSurvivalEnemy(ObjectID id, bool allow_weapons) {
 }
 
 CampaignDifficulty::Sample Online::EnemyDifficultyFor(ObjectID id) const {
+    if (IsCompetitive()) {
+        auto unit = EnemyDifficulty();
+        auto* actor = Actor(Engine::Instance()->GetSceneGraph(), id);
+        if (actor && actor->GetScriptParams()->HasParam("Competitive Spawn Pressure")) {
+            auto* params = actor->GetScriptParams();
+            unit.pressure = params->ASGetFloat("Competitive Spawn Pressure");
+            unit.humans = params->ASGetInt("Competitive Spawn Humans");
+            unit.bots = params->ASGetInt("Competitive Spawn Bots");
+        }
+        return unit;
+    }
     if (!IsSurvivalMode()) return EnemyDifficulty();
     MovementObject* actor = Actor(Engine::Instance()->GetSceneGraph(), id);
     if (!actor || !actor->GetScriptParams()->HasParam("Wave Difficulty Base")) return EnemyDifficulty();
@@ -1359,18 +1409,25 @@ CampaignDifficulty::Sample Online::EnemyDifficultyFor(ObjectID id) const {
     return unit;
 }
 
-void Online::ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions, float base) {
+static float ThrowRangeScale(uint8_t ranks) { return 1.f + .03f * (ranks & 15); }
+static float ThrowSpeedScale(uint8_t ranks) { return 1.f + .02f * (ranks >> 4); }
+
+void Online::ReceiveCampaignScale(CommonObjectID character, float vitality, float damage, float armor, float ai, int armor_regions, float base, uint8_t throw_ranks) {
     if (!std::isfinite(vitality) || !std::isfinite(damage) || !std::isfinite(armor) || !std::isfinite(ai) ||
         vitality < 0.75f || vitality > 6 || damage < 0.9625f || damage > 2 || armor < 0.975f || armor > 2 || ai < 0 || ai > 0.06f ||
         !std::isfinite(base) || (base != -1 && (base < 0 || base > 1)) ||
-        armor_regions < -1 || armor_regions > CampaignEquipment::kAllRegions) return;
+        armor_regions < -1 || armor_regions > CampaignEquipment::kAllRegions ||
+        (throw_ranks & 15) > DifficultyDirector::limits[DifficultyDirector::ThrowDistance] ||
+        (throw_ranks >> 4) > DifficultyDirector::limits[DifficultyDirector::ThrowSpeed]) return;
     MovementObject* actor = Actor(Engine::Instance()->GetSceneGraph(), GetObjectID(character));
     if (!actor || !actor->HasFunction("void SetCampaignScaling(float, float, float, float)")) return;
-    if (IsPlayerCharacter(actor->GetID()) && !LobbyBot(this, actor->GetID()) && (vitality != 1 || damage != 1 || armor != 1 || ai != 0 || armor_regions > 0 || base >= 0)) return;
+    if (IsPlayerCharacter(actor->GetID()) && !LobbyBot(this, actor->GetID()) && (vitality != 1 || damage != 1 || armor != 1 || ai != 0 || armor_regions > 0 || base >= 0 || throw_ranks)) return;
     ASArglist args;
     if (actor->ASHasVar("campaign_base_difficulty")) actor->ASSetFloatVar("campaign_base_difficulty", base);
     args.Add(vitality); args.Add(damage); args.Add(armor); args.Add(ai);
     actor->as_context->CallScriptFunction("void SetCampaignScaling(float, float, float, float)", &args);
+    if (actor->ASHasVar("scaling_throw_distance")) actor->ASSetFloatVar("scaling_throw_distance", ThrowRangeScale(throw_ranks));
+    if (actor->ASHasVar("scaling_throw_speed")) actor->ASSetFloatVar("scaling_throw_speed", ThrowSpeedScale(throw_ranks));
     if (armor_regions >= 0 && actor->ASHasVar("campaign_armor_regions")) actor->ASSetIntVar("campaign_armor_regions", armor_regions);
 }
 
@@ -1416,6 +1473,14 @@ Json::Value Online::ProgressionEncounterScope(ObjectID viewer) const {
     MovementObject* reference = Actor(graph, viewer);
     if (!graph || !graph->level || !reference) return result;
     const bool arena = LobbyMode() == "com-wolfire-arena" || LobbyCampaign() == "com-wolfire-arena";
+    if (IsCompetitive() && online_session) {
+        result["label"] = "Current round";
+        for (const auto& entry : online_session->player_states) {
+            const auto& seat = entry.second;
+            if (seat.connected || seat.is_bot) result["actors"].append(seat.object_id);
+        }
+        return result;
+    }
     if (arena) for (const auto& hook : graph->level->as_contexts_) {
         auto* module = hook.ctx->module.GetInternalScriptModule();
         if (!module) continue;
@@ -1623,27 +1688,32 @@ void Online::UpdateCampaignDifficulty(SceneGraph* graph) {
         }), encounter.extras.end());
     }
     auto apply = [&](MovementObject* actor, bool hostile) {
-        const auto unit = hostile && IsSurvivalMode() ? EnemyDifficultyFor(actor->GetID()) : sample;
-        const bool scale_fighter = hostile && (IsDeathmatch() || !LobbyBot(this, actor->GetID()));
-        const auto factors = scale_fighter ? DifficultyDirector::Factors(Loadout(this, actor, unit),
+        const auto unit = hostile && (IsSurvivalMode() || IsCompetitive()) ? EnemyDifficultyFor(actor->GetID()) : sample;
+        const bool scale_fighter = hostile && (IsCompetitive() || !LobbyBot(this, actor->GetID()));
+        const int plan = scale_fighter ? Loadout(this, actor, unit) : 0;
+        const uint8_t throws = DifficultyDirector::Rank(plan, DifficultyDirector::ThrowDistance) |
+                               (DifficultyDirector::Rank(plan, DifficultyDirector::ThrowSpeed) << 4);
+        const auto factors = scale_fighter ? DifficultyDirector::Factors(plan,
             IsSurvivalMode() ? 0.f : unit.pressure, unit.ai_rate) : CampaignDifficulty::Factors();
         const float base = scale_fighter && actor->ASHasVar("campaign_base_difficulty") ? unit.base : -1.f;
         const std::array<float, 5> values = {{factors.vitality, factors.damage, factors.armor, factors.ai, base}};
         auto old = state.applied.find(actor->GetID());
         const char* names[] = {"campaign_vitality_mult", "campaign_damage_mult", "campaign_armor_mult", "campaign_ai_bonus"};
         bool installed = !actor->ASHasVar("campaign_base_difficulty") || actor->ASGetFloatVar("campaign_base_difficulty") == base;
+        installed = installed && (!actor->ASHasVar("scaling_throw_distance") || actor->ASGetFloatVar("scaling_throw_distance") == ThrowRangeScale(throws)) &&
+                    (!actor->ASHasVar("scaling_throw_speed") || actor->ASGetFloatVar("scaling_throw_speed") == ThrowSpeedScale(throws));
         for (int i = 0; i < 4; ++i)
             installed = installed && actor->ASHasVar(names[i]) && std::fabs(actor->ASGetFloatVar(names[i]) - values[i]) < 0.00001f;
         // Character ResetGlobals can run after the level's reset message. A
         // cached send does not prove the host's new script has installed it.
-        if (old != state.applied.end() && old->second == values && installed) return;
+        if (old != state.applied.end() && old->second.factors == values && old->second.throw_ranks == throws && installed) return;
         if (!hostile && old == state.applied.end()) return;
-        ReceiveCampaignScale(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, -1, base);
+        ReceiveCampaignScale(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, -1, base, throws);
         // Persistent scale messages coalesce by actor. Keep the current mask
         // with newer stats so a late join never loses its armor protection.
         const int armor_regions = actor->ASHasVar("campaign_armor_regions") ? actor->ASGetIntVar("campaign_armor_regions") : 0;
-        Send<OnlineMessages::CampaignScale>(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, armor_regions, base);
-        state.applied[actor->GetID()] = values;
+        Send<OnlineMessages::CampaignScale>(GetOriginalID(actor->GetID()), factors.vitality, factors.damage, factors.armor, factors.ai, armor_regions, base, throws);
+        state.applied[actor->GetID()] = {values, throws};
     };
     int active_hostiles = 0;
     for (Object* object : graph->movement_objects_) {
@@ -1917,7 +1987,7 @@ std::string Online::DifficultyHUDSnapshot() {
     ctx.online = this; ctx.graph = graph;
     ctx.campaign = IsActive() && CoopCampaign();
     const bool master = DifficultyScalingEnabled();
-    ctx.stats = (ctx.campaign || IsSurvivalMode() || IsDeathmatch()) && master && config["campaign_mp_scaling"].toBool();
+    ctx.stats = (ctx.campaign || IsSurvivalMode() || IsCompetitive()) && master && config["campaign_mp_scaling"].toBool();
     ctx.ai_rate = std::max(0, std::min(4, config["campaign_ai_scaling_rate"].toNumber<int>()));
     ctx.ai_enabled = master && config["campaign_ai_scaling"].toBool() && ctx.ai_rate != 0;
     ctx.pressure = result["progression"]["pressure"].asDouble();
@@ -2118,23 +2188,19 @@ struct ProgressionEquipmentState {
     };
     struct Seat {
         ObjectID avatar = -1;
-        int issued = 0;
+        int issued = 0, recalling = 0;
         bool prepared = false;
-        Weapon weapons[2]; // main weapon, offhand dagger
         std::vector<Weapon> replaced; // authored gear restored on the next attempt
     };
     std::map<PlayerID, Seat> seats;
+    // One physical object per purchase, even when a new seat or socket is assigned.
+    std::map<std::pair<PlayerID, std::string>, Weapon> purchases;
     std::set<ObjectID> suppressed_armor;
     double next_check = 0;
     bool arena_armed = false;
 };
 
 namespace {
-const WeaponCategories::Category* SelectedWeapon(const FriendlyProgression::Build& build, bool offhand) {
-    const auto& id = offhand ? build.offhand_weapon : build.main_weapon;
-    return id.empty() ? nullptr : WeaponCategories::Find(id);
-}
-
 Object* OwnedWeapon(SceneGraph* graph, const ProgressionEquipmentState::Weapon& entry) {
     if (entry.item < 0 || !graph->DoesObjectWithIdExist(entry.item)) return nullptr;
     Object* item = graph->GetObjectFromID(entry.item);
@@ -2143,11 +2209,39 @@ Object* OwnedWeapon(SceneGraph* graph, const ProgressionEquipmentState::Weapon& 
            params->ASGetInt("Progression Issued Weapon") == entry.issuing_avatar ? item : nullptr;
 }
 
+void EquipAtSocket(Online* online, MovementObject& actor, Object& item, const AttachmentSlot& slot, bool already_carried) {
+    const int id = item.GetID();
+    if (already_carried) {
+        actor.NetworkDetachItem(id);
+        actor.Execute("NotifyItemDetach(" + std::to_string(id) + ");");
+        online->Send<OnlineMessages::AttachToMessage>(actor.GetID(), id, 0, false, false, nullptr, vec3(1), 0, true);
+    }
+    item.SetTranslation(actor.position);
+    item.SetParent(&actor);
+    actor.AttachItemToSlot(id, slot.type, slot.mirrored);
+    actor.Execute("HandleEditorAttachment(" + std::to_string(id) + "," + std::to_string(int(slot.type)) + "," +
+                  (slot.mirrored ? "true" : "false") + ");");
+    online->Send<OnlineMessages::AttachToMessage>(actor.GetID(), id, slot.type, true, slot.mirrored, nullptr, vec3(1), 0, true);
+}
+
 void PrepareProgressionWeapons(Online* online, SceneGraph* graph, MovementObject* actor,
                                const FriendlyProgression::Build& build, ProgressionEquipmentState::Seat& seat) {
-    if (seat.prepared || (build.main_weapon.empty() && build.offhand_weapon.empty())) return;
+    if (seat.prepared) return;
     seat.prepared = true;
-    bool kept_starting_dagger = false;
+    if (!online->IsCampaignPlayMode() && online->LobbyMode() != "com-wolfire-arena") return;
+    bool main = false, off = false;
+    std::array<bool,2> reserved_hands{};
+    for (int i = 0; i < 4; ++i) {
+        if (const auto* category = WeaponCategories::Find(build.weapons[i].category)) {
+            (category->offhand ? off : main) = true;
+            if (i < 2) {
+                reserved_hands[i] = true;
+                if (category->grip_hands == 2) reserved_hands[1-i] = true;
+            }
+        }
+    }
+    if (!main && !off) return;
+    std::vector<ItemObject*> kept_daggers;
     std::set<ObjectID> seen;
     std::vector<ObjectID> starting_items;
     for (int slot = 0; slot < 4; ++slot) {
@@ -2173,9 +2267,9 @@ void PrepareProgressionWeapons(Online* online, SceneGraph* graph, MovementObject
         // A bought large weapon replaces the supplied large weapon. A bought
         // dagger supplements one supplied dagger, except with a chosen large
         // weapon: that pair is the complete selected loadout.
-        const bool replace = dagger ? !build.offhand_weapon.empty() && (!build.main_weapon.empty() || kept_starting_dagger)
-                                    : !build.main_weapon.empty();
-        if (dagger && !replace) kept_starting_dagger = true;
+        const bool replace = dagger ? off && (main || !kept_daggers.empty())
+                                    : main;
+        if (dagger && !replace) kept_daggers.push_back(item);
         if (!replace) continue;
         seat.replaced.push_back({id, actor->GetID(), object->obj_file});
         object->GetScriptParams()->ASSetInt("Progression Replaced Weapon", actor->GetID());
@@ -2187,40 +2281,62 @@ void PrepareProgressionWeapons(Online* online, SceneGraph* graph, MovementObject
         online->Send<OnlineMessages::AttachToMessage>(actor->GetID(), id, 0, false, false, nullptr, vec3(1), 0, true);
         online->Send<OnlineMessages::SetObjectEnabledMessage>(id, false);
     }
+    // Some rounds supply a dagger in a grip. Keep that starter on a spare
+    // belt when a selected weapon needs its hand at deployment.
+    for (auto* starter : kept_daggers) {
+        const WeaponInventory inventory(graph, actor);
+        if (!(reserved_hands[0] && inventory.slots[0] == starter) &&
+            !(reserved_hands[1] && inventory.slots[1] == starter)) continue;
+        for (int belt : {2,3}) {
+            AttachmentSlot destination;
+            if (build.weapons[belt].category.empty() && inventory.CanPlace(belt, starter->item_ref()) &&
+                WeaponInventory::SocketFor(*actor, starter->item_ref(), belt, destination)) {
+                EquipAtSocket(online, *actor, *starter, destination, true);
+                break;
+            }
+        }
+    }
 }
 
 bool IssueProgressionWeapon(Online* online, SceneGraph* graph, MovementObject* actor,
-                            const WeaponCategories::Category& category, const PlayerState& member, ProgressionEquipmentState::Seat& seat) {
-    const bool offhand = category.offhand;
-    auto& tracked = seat.weapons[offhand ? 1 : 0];
+                            const FriendlyProgression::Build& build, int socket, const PlayerState& member,
+                            ProgressionEquipmentState& state, bool allow_alternative) {
+    const auto& assigned = build.weapons[socket];
+    auto* category = WeaponCategories::Find(assigned.category);
+    if (!category) return false;
+    auto& tracked = state.purchases[{assigned.purchase, assigned.category}];
     Object* item = OwnedWeapon(graph, tracked);
-    if (item && WeaponCategories::ForItem(item->obj_file) != &category) {
-        // A mid-level reward can replace a sheathed or held weapon. Leave
-        // the old item in the world if it was thrown or taken by somebody else.
-        const auto& attachments = actor->rigged_object()->attached_items.items;
-        const bool attached = std::any_of(attachments.begin(), attachments.end(), [item](const auto& attachment) {
-            return attachment.item.GetAttached() == item;
-        });
-        if (attached) {
-            const ObjectID id = item->GetID();
-            actor->NetworkDetachItem(id);
-            actor->Execute("NotifyItemDetach(" + std::to_string(id) + ");");
-            graph->map_editor->DeleteID(id);
-        }
-        tracked = {};
-        item = nullptr;
+    WeaponInventory inventory(graph, actor);
+    const bool carried = item && static_cast<ItemObject*>(item)->HeldByWhom() == actor->GetID();
+    if (carried) {
+        if (inventory.slots[socket] == item) return true;
+        // Moving this purchase to another socket releases its original grip.
+        for (auto& slot : inventory.slots) if (slot == item) slot = nullptr;
+    } else if (item) {
+        auto* existing = static_cast<ItemObject*>(item);
+        // A captured or impaled purchase still exists. Survival considers it
+        // again at the next battery break, after its holder has dropped it.
+        if (existing->HeldByWhom() >= 0 || existing->StuckInWhom() >= 0) return online->IsSurvivalMode();
     }
-    if (item && static_cast<ItemObject*>(item)->HeldByWhom() == actor->GetID()) return true;
     // Cosmetics are chosen only when creating a physical item. A recovered
     // purchase keeps the same skin even if its owner switched profiles.
-    const std::string path = item ? item->obj_file : WeaponCategories::Appearance(category,
-        member.is_bot ? "" : LocalProfiles::WeaponSkin(member.player_id, category.id)).path;
+    const std::string path = item ? item->obj_file : WeaponCategories::Appearance(*category,
+        member.is_bot ? "" : LocalProfiles::WeaponSkin(member.player_id, category->id)).path;
     auto weapon = Engine::Instance()->GetAssetManager()->LoadSync<Item>(path);
     if (!weapon.valid()) return false;
     AttachmentSlot slot;
-    if (!WeaponInventory(graph, actor).FindSlot(*actor, weapon, offhand, slot)) return false;
-    const auto type = slot.type;
-    const bool mirrored = slot.mirrored;
+    auto can_use = [&](int index) {
+        return inventory.CanPlace(index, weapon) && WeaponInventory::SocketFor(*actor, weapon, index, slot);
+    };
+    if (!can_use(socket)) {
+        bool found = false;
+        if (allow_alternative) for (int alternative : {2,3,1,0}) {
+            if (!build.weapons[alternative].category.empty() || !can_use(alternative)) continue;
+            found = true;
+            break;
+        }
+        if (!found) return false;
+    }
     // A checkpoint resets everyone's rig. Return the original purchase,
     // whether it was sheathed, dropped or thrown on the previous attempt.
     if (!item) {
@@ -2233,32 +2349,68 @@ bool IssueProgressionWeapon(Online* online, SceneGraph* graph, MovementObject* a
     }
     const ObjectID id = item->GetID();
     tracked.item = id;
-    tracked.issuing_avatar = seat.avatar;
+    tracked.issuing_avatar = member.object_id;
     tracked.path = path;
-    item->GetScriptParams()->ASSetInt("Progression Issued Weapon", seat.avatar);
-    item->GetScriptParams()->ASSetInt("Progression Issued To Slot", static_cast<int>(member.player_id));
-    item->SetTranslation(actor->position);
-    actor->AttachItemToSlot(id, type, mirrored);
-    actor->Execute("HandleEditorAttachment(" + std::to_string(id) + "," + std::to_string(int(type)) + "," +
-                   (mirrored ? "true" : "false") + ");");
-    online->Send<OnlineMessages::AttachToMessage>(actor->GetID(), id, type, true, mirrored, nullptr, vec3(1), 0, true);
+    item->GetScriptParams()->ASSetInt("Progression Issued Weapon", member.object_id);
+    item->GetScriptParams()->ASSetInt("Progression Issued To Slot", static_cast<int>(assigned.purchase));
+    EquipAtSocket(online, *actor, *item, slot, carried);
     return true;
 }
 }
 
-void Online::ProgressionWeaponAwarded(PlayerID recipient, bool offhand) {
-    if (!progression_equipment) return;
-    auto found = progression_equipment->seats.find(recipient);
-    if (found == progression_equipment->seats.end()) return;
-    found->second.issued &= ~(offhand ? 2 : 1);
-    found->second.prepared = false;
+void Online::ProgressionWeaponChanged(PlayerID recipient, int socket) {
+    if (!progression_equipment || socket < 0 || socket >= 4) return;
+    auto& state = *progression_equipment;
+    auto& seat = state.seats[recipient];
+    seat.issued &= ~(1 << socket);
+    seat.recalling &= ~(1 << socket);
+    // A live change to one purchase must never suppress another carried item.
+    seat.prepared = true;
+    auto* graph = Engine::Instance()->GetSceneGraph();
+    const auto old = FriendlyProgression::GetBuild(recipient).weapons[socket];
+    const auto found = state.purchases.find({old.purchase, old.category});
+    if (!graph || found == state.purchases.end()) return;
+    auto* item = static_cast<ItemObject*>(OwnedWeapon(graph, found->second));
+    auto* actor = Actor(graph, seat.avatar);
+    if (!item || !actor || item->HeldByWhom() != actor->GetID()) return;
+    const int id = item->GetID();
+    actor->NetworkDetachItem(id);
+    actor->Execute("NotifyItemDetach(" + std::to_string(id) + ");");
+    item->SetParent(nullptr);
+    Send<OnlineMessages::AttachToMessage>(actor->GetID(), id, 0, false, false, nullptr, vec3(1), 0, true);
+    graph->map_editor->DeleteID(id);
+    state.purchases.erase(found);
+}
+
+void Online::RecallPurchasedWeapons() {
+    if (!IsHosting() || !IsSurvivalMode() || !progression_equipment) return;
+    auto* graph = Engine::Instance()->GetSceneGraph();
+    if (!graph) return;
+    for (const auto& member : GetPlayerStates()) {
+        const auto build = FriendlyProgression::GetBuild(member.player_id);
+        auto& seat = progression_equipment->seats[member.player_id];
+        for (int socket = 0; socket < 4; ++socket) {
+            const auto& a = build.weapons[socket];
+            if (a.category.empty()) continue;
+            const auto found = progression_equipment->purchases.find({a.purchase, a.category});
+            auto* item = found == progression_equipment->purchases.end() ? nullptr :
+                static_cast<ItemObject*>(OwnedWeapon(graph, found->second));
+            // Older cards did not save floor items. Issue any missing purchase
+            // at the next battery break, after checking surviving physical copies.
+            if (item && (item->HeldByWhom() >= 0 || item->StuckInWhom() >= 0)) continue;
+            seat.issued &= ~(1 << socket);
+            seat.recalling |= 1 << socket;
+        }
+    }
+    progression_equipment->next_check = 0;
 }
 
 int Online::PendingWeaponLoadout(MovementObject& holder) const {
     PlayerState player;
     if (!IsHosting() || !FriendlyProgression::Enabled() || !TryGetPlayerState(player, holder.GetID())) return 0;
     const auto build = FriendlyProgression::GetBuild(player.player_id);
-    const int selected = int(!build.main_weapon.empty()) | (int(!build.offhand_weapon.empty()) << 1);
+    int selected = 0;
+    for (int i = 0; i < 4; ++i) if (!build.weapons[i].category.empty()) selected |= 1 << i;
     if (!progression_equipment) return selected;
     const auto it = progression_equipment->seats.find(player.player_id);
     return it != progression_equipment->seats.end() && it->second.avatar == holder.GetID() ?
@@ -2272,8 +2424,8 @@ void Online::RestoredWeaponLoadout(MovementObject& holder, int pending) {
     auto& seat = progression_equipment->seats[player.player_id];
     seat.avatar = holder.GetID();
     // A card written mid-shop may still owe the player a newly selected weapon.
-    seat.prepared = pending == 0;
-    seat.issued = 3 & ~pending;
+    seat.prepared = true;
+    seat.issued = 15 & ~pending;
 }
 
 void Online::TrackRestoredPurchase(PlayerID owner, ItemObject& item) {
@@ -2286,10 +2438,9 @@ void Online::TrackRestoredPurchase(PlayerID owner, ItemObject& item) {
     }
     params->ASSetInt("Progression Issued Weapon", issuer);
     const auto* weapon = WeaponCategories::ForItem(item.obj_file);
-    if (issuer < 0 || !weapon || !progression_equipment ||
-        SelectedWeapon(FriendlyProgression::GetBuild(owner), weapon->offhand) != weapon) return;
-    auto& seat = progression_equipment->seats[owner];
-    seat.weapons[weapon->offhand ? 1 : 0] = {item.GetID(), issuer, item.obj_file};
+    if (!weapon) return;
+    if (!progression_equipment) progression_equipment = std::make_shared<ProgressionEquipmentState>();
+    progression_equipment->purchases[{owner, weapon->id}] = {item.GetID(), issuer, item.obj_file};
 }
 
 void Online::RefreshProgressionLoadouts(bool arena_round) {
@@ -2299,7 +2450,6 @@ void Online::RefreshProgressionLoadouts(bool arena_round) {
     SceneGraph* graph = Engine::Instance()->GetSceneGraph();
     if (!graph || !graph->map_editor) return;
     for (auto& entry : state.seats) {
-        const auto build = FriendlyProgression::GetBuild(entry.first);
         for (const auto& replaced : entry.second.replaced) {
             Object* item = graph->DoesObjectWithIdExist(replaced.item) ? graph->GetObjectFromID(replaced.item) : nullptr;
             if (!item || item->GetType() != _item_object || item->obj_file != replaced.path ||
@@ -2311,14 +2461,6 @@ void Online::RefreshProgressionLoadouts(bool arena_round) {
         }
         entry.second.replaced.clear();
         entry.second.prepared = false;
-        for (int slot = 0; slot < 2; ++slot) {
-            auto& tracked = entry.second.weapons[slot];
-            Object* item = OwnedWeapon(graph, tracked);
-            const auto* selected = SelectedWeapon(build, slot == 1);
-            if (item && selected && WeaponCategories::ForItem(item->obj_file) == selected) continue;
-            if (item) graph->map_editor->DeleteID(item->GetID());
-            tracked = {};
-        }
         entry.second.issued = 0;
     }
     state.arena_armed = arena_round;
@@ -2344,6 +2486,8 @@ void Online::ApplyProgressionEquipment(SceneGraph* graph) {
             if (actor->ASGetFloatVar("lobby_bot_difficulty") != difficulty) actor->ASSetFloatVar("lobby_bot_difficulty", difficulty);
         }
         if (!progression || !actor->ASHasVar("progression_ai")) continue;
+        if (actor->ASHasVar("progression_throw_distance")) actor->ASSetIntVar("progression_throw_distance", build.throw_distance);
+        if (actor->ASHasVar("progression_throw_speed")) actor->ASSetIntVar("progression_throw_speed", build.throw_speed);
         const bool has_fall_rank = actor->ASHasVar("progression_fall_resistance");
         if (actor->ASGetIntVar("progression_health") != build.bone_health ||
             (actor->ASHasVar("progression_flesh_health") && actor->ASGetIntVar("progression_flesh_health") != build.flesh_health) ||
@@ -2362,19 +2506,6 @@ void Online::ApplyProgressionEquipment(SceneGraph* graph) {
             actor->ASSetIntVar("progression_ai", ai);
             actor->Execute("CampaignApplyAuthoredScaling();");
         }
-        if (IsHosting() && !FriendlyProgression::ShopOpen()) {
-            auto& seat = state.seats[member.player_id];
-            for (int slot = 0; slot < 2; ++slot) {
-                auto& tracked = seat.weapons[slot];
-                if (tracked.item < 0) continue;
-                const auto* selection = SelectedWeapon(build,slot == 1);
-                if (selection && selection == WeaponCategories::ForItem(tracked.path)) continue;
-                if (auto* item = OwnedWeapon(graph,tracked)) graph->map_editor->DeleteID(item->GetID());
-                tracked = {};
-                seat.issued &= ~(1 << slot);
-                seat.prepared = false;
-            }
-        }
         int mask = 0;
         std::vector<ObjectID> replace;
         for (const auto& child : actor->rigged_object()->children) {
@@ -2389,16 +2520,18 @@ void Online::ApplyProgressionEquipment(SceneGraph* graph) {
             }
         }
         actor->ASSetIntVar("progression_armor_regions", mask);
-        if (!IsHosting() || FriendlyProgression::ShopOpen() || !actor->enabled_ || !Awake(actor)) continue;
-        for (ObjectID id : replace) graph->map_editor->DeleteID(id);
-        if (armor_budget && std::any_of(build.armor.begin(), build.armor.end(), [](int tier) { return tier > 0; })) {
-            for (size_t index = 0; index < build.armor.size() && armor_budget; ++index) {
-                const int region = 1 << index;
-                const int material = build.armor[index];
-                if (!material || (mask & region)) continue;
-                const auto& pieces = ShopArmorTemplates(material);
-                const auto match = std::find_if(pieces.begin(), pieces.end(), [region](const ArmorTemplate& p) { return p.region == region; });
-                if (match != pieces.end() && AddArmorPiece(this, graph, actor, *match, material) >= 0) --armor_budget;
+        if (!IsHosting() || !actor->enabled_ || !Awake(actor)) continue;
+        if (!FriendlyProgression::ShopOpen()) {
+            for (ObjectID id : replace) graph->map_editor->DeleteID(id);
+            if (armor_budget && std::any_of(build.armor.begin(), build.armor.end(), [](int tier) { return tier > 0; })) {
+                for (size_t index = 0; index < build.armor.size() && armor_budget; ++index) {
+                    const int region = 1 << index;
+                    const int material = build.armor[index];
+                    if (!material || (mask & region)) continue;
+                    const auto& pieces = ShopArmorTemplates(material);
+                    const auto match = std::find_if(pieces.begin(), pieces.end(), [region](const ArmorTemplate& p) { return p.region == region; });
+                    if (match != pieces.end() && AddArmorPiece(this, graph, actor, *match, material) >= 0) --armor_budget;
+                }
             }
         }
         if (SessionSaves::Loading() || CoopCutscene() || (LobbyMode() == "com-wolfire-arena" && !state.arena_armed) ||
@@ -2408,14 +2541,22 @@ void Online::ApplyProgressionEquipment(SceneGraph* graph) {
         if (CoopCampaign() && CampaignCharacterOnMainTeam(actor->GetID()) &&
             actor->ASHasVar("coop_story_loadout_ready") && !actor->ASGetBoolVar("coop_story_loadout_ready")) continue;
         auto& seat = state.seats[member.player_id];
-        if (seat.avatar != member.object_id) { seat.issued = 0; seat.prepared = false; seat.avatar = member.object_id; }
+        if (seat.avatar != member.object_id) {
+            seat.issued = 0;
+            // Replacing a body mid-shop does not turn its inventory into campaign starter gear.
+            if (seat.avatar >= 0) seat.prepared = false;
+            seat.avatar = member.object_id;
+        }
+        const bool starter = !seat.prepared && (IsCampaignPlayMode() || LobbyMode() == "com-wolfire-arena");
         PrepareProgressionWeapons(this, graph, actor, build, seat);
-        for (int slot = 0; slot < 2; ++slot) {
+        for (int slot = 0; slot < 4; ++slot) {
             const int bit = 1 << slot;
             if (seat.issued & bit) continue;
-            const auto* category = SelectedWeapon(build, slot == 1);
-            if (category && IssueProgressionWeapon(this, graph, actor, *category, member, seat))
+            if (!build.weapons[slot].category.empty() && IssueProgressionWeapon(this, graph, actor, build, slot, member, state,
+                    starter || (seat.recalling & bit))) {
                 seat.issued |= bit;
+                seat.recalling &= ~bit;
+            }
         }
     }
     if (IsHosting()) ReconcileAuthoredArmor(this, graph, state.suppressed_armor);

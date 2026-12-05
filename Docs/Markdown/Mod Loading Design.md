@@ -78,7 +78,7 @@ into the choices. The host can set preferences per mode, and the engine supplies
 the lobby control and preserves the selection across peers, host handoffs and
 save/load. A pair of `Off` and `On` choices draws a checkbox. Other choices draw
 a dropdown. Omit `modes` for all play modes or comma-separate `campaign`, `arena`,
-`survival` and `sandbox`. To show an option only when another of the mod's settings is
+`survival`, `sandbox`, `deathmatch` and `ctf`. To show an option only when another of the mod's settings is
 nonzero, use its full key in `depends_on`. Set `live="true"` to allow host scripts
 to change the setting during play. The default permits edits in the lobby.
 
@@ -91,6 +91,11 @@ values in Survival while preserving the existing indices.
 
 Read the selection with `LobbyGetModeSetting("session-rules.duration")`.
 `LobbySetModeSetting(key, value)` checks host authority, mode, timing and range.
+Set `placement="team"` on a choice setting to show one control per team in the lobby’s Teams panel.
+Use `LobbyGetTeamSetting(key, team)` and `LobbySetTeamSetting(key, team, value)` with a positive team number.
+The host’s selections travel with the lobby and save card. The optional `even_default` choice index
+overrides `default` for even-numbered teams. CTF uses it to start alternating teams as defenders and attackers.
+
 With lobby settings, each omitted schema defaults to the mod’s package version.
 Bump the network and save schemas when the meaning of an existing index changes.
 
@@ -173,6 +178,13 @@ object using `SessionGetModData(mod_id)`. The empty object is `{}`. Use the stab
 lobby slot ID when recording per-player state, so swapping devices or reconnecting
 a player preserves ownership. Keep each object's serialized size within 64 KiB
 and the total script data within 256 KiB.
+
+A level script can implement `void BeforeSessionSave()` and call
+`SessionSetModData` there to record its current simulation state. The owner
+invokes this callback once per captured frame immediately before serializing
+manual and automatic save cards. Several cards requested on one frame share
+the same snapshot. Host transfers take place in the waiting lobby and use its
+retained mod state.
 
 - `network_version` includes data in live updates, the initial host snapshot
   and host migration. Joining requires a matching network schema for each active

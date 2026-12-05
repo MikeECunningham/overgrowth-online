@@ -16,6 +16,9 @@
 #version 150
 #extension GL_ARB_shading_language_420pack : enable
 in vec4 color;
+#ifdef SOFT_RIBBON
+    in float ribbon_edge;
+#endif
 
 #ifdef FIRE
 in vec3 world_vert;
@@ -161,5 +164,8 @@ void main() {
     //out_color = out_vel;
     #else  // FIRE
 	out_color = vec4(color.rgb, color.w * opacity);
+    #ifdef SOFT_RIBBON
+        out_color.a *= 1.0 - smoothstep(0.0, 1.0, abs(ribbon_edge));
+    #endif
     #endif  // FIRE
 }

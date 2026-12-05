@@ -8,6 +8,7 @@ bool Exists(int slot);
 std::string Card(int slot, const std::string& field);
 bool CanWrite();
 bool Save(int slot);
+bool Delete(int slot, const std::string& expected_image);
 bool Load(int slot);
 std::string Status();
 bool Loading();

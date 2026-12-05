@@ -77,7 +77,7 @@ Box gameplay_wallet(const Box& area, float scale) {
 }
 
 int stats_rows(const Json::Value& stats) {
-    int rows = 9 + int(stats.isMember("luck_rank"));
+    int rows = 11 + int(stats.isMember("luck_rank"));
     if (stats["armor_mode"].asInt() == 2) return rows + 5;
     if (stats["armor_whole_body"].asBool()) return rows + 5;
     const int mask = stats["armor_regions"].asInt();
@@ -86,7 +86,7 @@ int stats_rows(const Json::Value& stats) {
     return rows + 5;
 }
 
-Box gameplay_stats(const Box& area, float scale, int rows = 19) {
+Box gameplay_stats(const Box& area, float scale, int rows = 21) {
     const float margin = 12.0f * scale;
     const float height = (rows * stats_line_height + 25.f) * scale;
     return {area.x + margin, area.y + (area.h - height) * 0.5f, stats_width * scale, height};
@@ -157,7 +157,7 @@ struct Seat {
     bool shopping = false, dropdown = false;
     Page page = Page::Shop;
     unsigned target = UINT32_MAX;
-    std::string focus, notice;
+    std::string focus, notice, socket_menu;
     double notice_until = 0, purchase_until = 0;
     unsigned purchase_serial = 0;
     std::array<float, 2> scroll{};
@@ -171,7 +171,7 @@ struct Seat {
     uint16_t next_reward_key = 0, next_shop_key = 0;
     uint32_t next_reward_pad = 0;
     ImVec2 previous_mouse{-10000,-10000};
-    void reset_list() { focus.clear(); scroll = {}; dropdown = false; drag_column = -1; }
+    void reset_list() { socket_menu.clear(); focus.clear(); scroll = {}; dropdown = false; drag_column = -1; }
 };
 std::map<uint32_t, Seat> seats;
 Json::Value layout;
@@ -191,6 +191,8 @@ Artwork card_art(const std::string& id, int material) {
     if (id == "bone_health") return {nullptr, "BONE"};
     if (id == "flesh_health") return {nullptr, "FLESH"};
     if (id == "fall_resistance") return {nullptr, "FALL"};
+    if (id == "throw_distance") return {nullptr, "RNG"};
+    if (id == "throw_speed") return {nullptr, "VEL"};
     if (id == "speed") return {nullptr, "SPD"};
     if (id == "stealth_passive") return {nullptr, "STL"};
     if (id == "stealth_active") return {nullptr, "SNK"};
@@ -347,6 +349,8 @@ void stats_column(ImDrawList* draw, Box box, const Json::Value& stats, float sca
     row("Bone health", "x"+number(stats["bone_health"].asDouble()));
     row("Flesh health", "x"+number(stats["flesh_health"].asDouble()));
     row("Fall resistance", number(stats["fall_resistance"].asDouble()*100,1)+"%");
+    row("Throw distance", "x"+number(stats["throw_distance"].asDouble()));
+    row("Throw speed", "x"+number(stats["throw_speed"].asDouble()));
     row("Movement", "x"+number(stats["movement"].asDouble()));
     row("Passive stealth", number((1-stats["passive_range"].asDouble())*100)+"%");
     row("Active stealth", number((1-stats["active_range"].asDouble())*100)+"%");
@@ -402,7 +406,7 @@ float input_depth(const PlayerInput* input, const char* key) {
     return it != input->key_down.end() && it->second.count > 0 ? it->second.depth : 0.0f;
 }
 
-enum class Action { TargetMenu, Target, PageShop, PageLoadout, Buy, Heal, Equip, EquipRace, Sell, SellFloor, Ready, ForceFinish, Loop };
+enum class Action { TargetMenu, Target, PageShop, PageLoadout, Buy, Heal, SocketMenu, Equip, EquipRace, Sell, SellFloor, Ready, ForceFinish, Loop };
 struct Button {
     std::string id, title, detail, badge;
     Action action;
@@ -500,7 +504,7 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
         y += line+gap;
     } else if (p.columns) y += 23*s;
     const float lh = std::max(1.0f,p.note.y-gap-y);
-    const float ew = p.columns && can_buy ? std::min(315*s,w*.41f) : w;
+    const float ew = p.columns && can_buy ? std::min(465*s,w*.46f) : w;
     p.list[0] = {x,y,p.columns && can_buy ? w-ew-gap : w,lh};
     if (p.columns && can_buy) p.list[1] = {x+w-ew,y,ew,lh};
     const float rail = 11*s;
@@ -619,32 +623,41 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
                 p.buttons.back().box.w = width-name_width-gap;
             }
             const auto first = p.buttons.size();
-            for (const auto& item : member["inventory"]) {
-                std::string title = item["slot"].asString() + "   ";
-                title += item.get("label","Empty").asString();
+            for (unsigned slot = 0; slot < member["inventory"].size(); ++slot) {
+                const auto& item = member["inventory"][slot];
+                const std::string socket = std::to_string(slot);
+                const std::string button = "socket_" + socket;
+                const auto* assigned = WeaponCategories::Find(item["assigned"].asString());
+                row(c,Action::SocketMenu,button,item["slot"].asString()+"  /  "+(assigned ? assigned->label : "None")+"  v",
+                    edit, id, "Select an owned weapon. Right-click to clear this assignment.");
+                const float width = p.buttons.back().box.w;
+                const float split = width * .52f;
+                p.buttons.back().box.w = split;
+                p.total[c] -= line+gap;
+                std::string title = item.get("label","Empty").asString();
                 if (item.isMember("price")) {
                     const double price = item["price"].asDouble();
-                    title += "    Sell " + number(price, price == std::floor(price) ? 0 : 1) + " XP";
-                } else if (item["purchased"].asBool()) title += "   (purchased)";
-                row(c,Action::Sell,item.get("sell_key","empty_"+item["slot"].asString()).asString(),title,
-                    edit && item.isMember("sell_key"),UINT32_MAX,
-                    item.isMember("price") ? "Sell this carried item for 50% of its base price." : "");
+                    title += "   "+number(price, price == std::floor(price) ? 0 : 1)+" XP";
+                }
+                row(c,Action::Sell,item.get("sell_key","carried_"+socket).asString(),title,
+                    edit && item.isMember("sell_key"),id,
+                    item.isMember("price") ? "Sell this carried weapon for 50% of its base price." : "");
+                p.buttons.back().box.x += split+gap;
+                p.buttons.back().box.w = width-split-gap;
+                if (seat.socket_menu == button+"@"+std::to_string(id)) {
+                    row(c,Action::Equip,"equip_"+socket+":none","None",edit,id);
+                    for (const auto& choice : item["choices"]) {
+                        const auto* category = WeaponCategories::Find(choice.asString());
+                        if (category) row(c,Action::Equip,"equip_"+socket+":"+category->id,category->label,edit,id);
+                    }
+                }
             }
             p.total[c] += gap;
-            const std::string equipped = member["main_category"].asString();
             for (const auto& race : member["races"]) {
                 const auto id = race["id"].asString();
                 const bool selected = id == member["equipped_race"].asString();
                 row(c,Action::EquipRace,"race_"+id, std::string(selected ? "(*)  " : "( )  ") + race["name"].asString(),
                     edit && !selected,UINT32_MAX,"Equip this race.");
-            }
-            p.total[c] += gap;
-            row(c,Action::Equip,"equip_none",equipped.empty() ? "(*)  No main weapon" : "( )  No main weapon",edit);
-            for (const auto& weapon : WeaponCategories::Catalog()) {
-                if (!member[std::string("owned_")+weapon.id].asBool()) continue;
-                const bool selected = weapon.offhand ? member["offhand_category"].asString() == weapon.id : equipped == weapon.id;
-                const std::string mark = weapon.offhand ? (selected ? "[x]  " : "[ ]  ") : (selected ? "(*)  " : "( )  ");
-                row(c,Action::Equip,std::string("equip_")+weapon.id,mark+weapon.label,edit);
             }
             for (size_t n = first; n < p.buttons.size(); ++n) p.buttons[n].target = id;
         }
@@ -659,6 +672,11 @@ Panel build_panel(Seat& seat, Box area, const PlayerState& player, const Json::V
 
 void dispatch(const Button& btn, Seat& s, uint32_t actor, const Json::Value& v, double now) {
     if (!btn.active) return;
+    if (btn.action == Action::SocketMenu) {
+        s.socket_menu = s.socket_menu == btn.id ? "" : btn.id;
+        if (!s.socket_menu.empty()) s.focus = "equip_"+btn.id.substr(7,1)+":none@"+std::to_string(btn.target);
+        return;
+    }
     if (btn.action == Action::TargetMenu) { s.dropdown = !s.dropdown; s.scroll = {}; s.focus = s.dropdown ? "target_"+std::to_string(s.target) : "target"; return; }
     if (btn.action == Action::Target) { s.target = btn.target; s.reset_list(); s.focus = "target"; return; }
     if (btn.action == Action::PageShop || btn.action == Action::PageLoadout) {
@@ -674,7 +692,9 @@ void dispatch(const Button& btn, Seat& s, uint32_t actor, const Json::Value& v, 
         case Action::Heal: action = key == "heal_member" ? key : "buy"; break;
         case Action::Sell: action = "sell"; break;
         case Action::SellFloor: action = "sell_floor"; target = actor; break;
-        case Action::Equip: action = "equip"; key = key.substr(6); break;
+        case Action::Equip:
+            action = "equip_slot"; key = key.substr(6);
+            s.focus = s.socket_menu; s.socket_menu.clear(); break;
         case Action::EquipRace: action = "equip_race"; key = key.substr(5); break;
         case Action::Ready: action = "ready"; key.clear(); break;
         case Action::ForceFinish: action = "force_finish"; key.clear(); break;
@@ -740,15 +760,18 @@ void checkpoint_reward(ImDrawList* draw, const Box& viewport,
     const bool has_pad = std::any_of(pads.begin(), pads.end(), [&](auto& p) { return p.second->player_input == input_id; });
     if (!pad_events.empty()) seat.next_reward_pad = pad_events.back().s_id + 1;
 
-    const float scale = std::max(.55f,std::min({1.16f,viewport.w/560.f,viewport.h/390.f}));
-    const float gap = 4*scale, pad = 6*scale, heading = 25*scale;
-    const float width = std::min(440*scale, viewport.w-2*pad);
-    const int cols = width >= 310*scale ? 2 : 1;
-    const int rows = (static_cast<int>(cards.size())+cols-1)/cols;
+    const int cols = viewport.h > 1.4f * viewport.w ? 1 : 2;
+    const int rows = (static_cast<int>(cards.size()) + cols - 1) / cols;
+    const float panel_width = cols == 1 ? 300.f : 510.f;
+    const float panel_height = 28.f + rows * (88.f + 5.f);
+    // Give larger views larger type, while keeping every choice inside its seat.
+    const float scale = std::min({.7f + std::min(viewport.w / 1200.f, viewport.h / 600.f),
+                                  viewport.w / (panel_width + 20.f), viewport.h / (panel_height + 20.f)});
+    const float gap = 5*scale, pad = 7*scale, heading = 28*scale;
+    const float width = panel_width*scale;
     const float cell_w = (width-(cols-1)*gap)/cols;
-    const bool details = viewport.h >= 300*scale && cell_w >= 195*scale;
-    const float cell_h = (details ? 73.f : 38.f)*scale;
-    const float top = viewport.y + (viewport.h-heading-rows*(cell_h+gap))*.5f;
+    const float cell_h = 88*scale;
+    const float top = viewport.y + (viewport.h-panel_height*scale)*.5f;
     const float left = viewport.x + (viewport.w-width)*.5f;
     const float right = left+width;
     draw->AddRectFilled({left,top},{right,top+heading},ink,3*scale);
@@ -788,15 +811,13 @@ void checkpoint_reward(ImDrawList* draw, const Box& viewport,
         const auto title = card["label"].asString();
         const float name_size = 16*scale;
         const float name_h = font(true)->CalcTextSizeA(name_size,10000,text_w,title.c_str()).y;
-        const float text_y = y+(details ? pad : std::max(0.f,(text_bottom-y-name_h)/2));
+        const float text_y = y+pad;
         label(draw,{text_x,text_y,text_w,text_bottom-text_y},title,name_size,ivory,true,true);
-        if (details) {
-            const float detail_y = text_y+name_h+2*scale;
-            const auto detail = card["description"].asString();
-            const float available = text_bottom-detail_y;
-            if (font(false)->CalcTextSizeA(15*scale,10000,text_w,detail.c_str()).y <= available)
-                label(draw,{text_x,detail_y,text_w,available},detail,15*scale,muted,false,true);
-        }
+        const float detail_y = text_y+name_h+2*scale;
+        const auto detail = card["description"].asString();
+        const float available = text_bottom-detail_y;
+        if (font(false)->CalcTextSizeA(15*scale,10000,text_w,detail.c_str()).y <= available)
+            label(draw,{text_x,detail_y,text_w,available},detail,15*scale,muted,false,true);
         audit["visible_cards"].append(card["id"]);
     }
     if (choice >= 0 && static_cast<unsigned>(choice) < cards.size()) {
@@ -946,7 +967,8 @@ void shop(ImDrawList* draw, const PlayerState& player, const Json::Value& view, 
                                           keys.isScancodeDown(SDL_SCANCODE_SPACE,KIMF_ANY));
     const bool accept_press = !typing && !sell_pressed && (shortcut == SDL_SCANCODE_E || (accept && !seat.accept_down && !reserved && shortcut == SDL_SCANCODE_UNKNOWN));
     if (back && !seat.back_down) {
-        if (seat.dropdown) { seat.reset_list(); seat.focus = "target"; }
+        if (!seat.socket_menu.empty()) { seat.focus = seat.socket_menu; seat.socket_menu.clear(); }
+        else if (seat.dropdown) { seat.reset_list(); seat.focus = "target"; }
         else seat.focus = "ready";
     }
     seat.accept_down = accept; seat.back_down = back;
@@ -1007,6 +1029,8 @@ void shop(ImDrawList* draw, const PlayerState& player, const Json::Value& view, 
         Box box = screen_box(b,seat);
         if (b.action == Action::Heal || b.action == Action::Ready || b.action == Action::ForceFinish)
             for (float edge : {box.x,box.y,box.x+box.w,box.y+box.h}) audit["action_rects"][b.id].append(edge);
+        if (b.action == Action::SocketMenu || b.action == Action::Equip || b.action == Action::Sell)
+            for (float edge : {box.x, box.y, box.x+box.w, box.y+box.h}) audit["weapon_rects"][b.id].append(edge);
         if (b.action == Action::EquipRace)
             for (float edge : {box.x, box.y, box.x+box.w, box.y+box.h}) audit["race_rects"][b.id].append(edge);
         const auto& list = p.list[b.column];
@@ -1018,6 +1042,11 @@ void shop(ImDrawList* draw, const PlayerState& player, const Json::Value& view, 
             continue;
         }
         bool hovered = hover_mouse && box.contains(io.MousePos) && (!b.in_list || list.contains(io.MousePos));
+        if (hovered && mouse_owner && b.active && b.action == Action::SocketMenu && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            FriendlyProgression::Act(player.player_id, b.target, "equip_slot", b.id.substr(7,1)+":none");
+            seat.socket_menu.clear();
+            seat.focus = b.id;
+        }
         if (hovered && (mouse_delta || clicked)) seat.focus = b.id;
         bool focused = seat.focus == b.id;
         const bool card = b.action == Action::Buy;

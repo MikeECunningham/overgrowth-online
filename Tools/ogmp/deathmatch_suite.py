@@ -1,4 +1,6 @@
 """Exercise deathmatch attribution, respawns and the end-of-match sequence on two peers."""
+import math
+
 from .mode_settings_suite import ARENA_MAP, RENDER_KEYS, SANDBOX_MAP, _code, _probe
 from .newcampaign_local_suite import _ready, _rows
 from .scenarios import script_errors
@@ -106,3 +108,80 @@ def deathmatch(ctx):
     for peer in peers:
         assert not script_errors(peer), script_errors(peer)
     return {"passed": True, "metrics": {"modes": 2, "peers": 2, "defeats": 7}}
+
+
+def deathmatch_rounds(ctx):
+    host = ctx.instance("dm_rounds_host", keys={**RENDER_KEYS, "mp_port": "28193"})
+    _code(host, f'LobbyBeginHost();LobbyAddLocalPlayer();LobbySetSelection("deathmatch","","{SANDBOX_MAP}",false);'
+                'LobbySetModeSetting("og-online-deathmatch.rounds",1);'
+                'LobbySetModeSetting("og-online-deathmatch.lives",1);LobbySetModeSetting("progression",1);'
+                'LobbySetModeSetting("progression_gain_kill",0);LobbySetModeSetting("progression_gain_round",1);'
+                'LobbySetModeSetting("progression_gain_match",1);LobbySetModeSetting("progression_shop_death",1);'
+                'LobbySetModeSetting("progression_shop_round",1);LobbyStart();')
+    _ready(host, SANDBOX_MAP)
+    seats = sorted(_rows(host), key=lambda p: not p["host"])
+    assert len(seats) == 2
+
+    def scores():
+        return host.bridge.status()["match_score"]
+
+    def progression(index=0, **action):
+        return host.bridge.call("progression", actor=seats[index]["id"], **action)
+
+    def wait(predicate, label):
+        return host.bridge.wait(predicate, 45, step=.2, what=label)
+
+    def positions():
+        characters = {c["id"]: c for c in host.bridge.state()}
+        return [characters[s["avatar_id"]]["pos"] for s in seats]
+
+    # The losing team in the last round wins the match by total round wins.
+    round_winners = (0, 0, 1)
+    for round_number, winner_index in enumerate(round_winners, start=1):
+        wait(lambda: scores().get("round") == round_number and scores().get("live"),
+             f"round {round_number} deployed")
+        attacker, victim = seats[winner_index]["avatar_id"], seats[1-winner_index]["avatar_id"]
+        wait(lambda: all(_probe(host, "knocked_out", seat["avatar_id"]) == "0" for seat in seats),
+             "both fighters revived for this round")
+        a, b = positions()
+        assert math.hypot(a[0] - b[0], a[2] - b[2]) > 7, ("hostile spawn radius", a, b)
+        _code(host, f'invincible=false;ko_shield=0;TakeBloodDamage(10,{attacker});', victim)
+        wait(lambda: scores().get("winner") == "Team 1", "round or final winner declared")
+        assert not progression()["ledger"]["open"], "round recap must precede the shop"
+        snapshot = scores()
+        wins = dict(snapshot["wins"])
+        assert wins.get(winner_index + 1) == round_winners[:round_number].count(winner_index), snapshot
+        assert snapshot["final"] == (round_number == 3), snapshot
+        kills = {r[0]: r[1] for r in snapshot["rows"]}
+        assert kills[seats[winner_index]["id"]] == round_winners[:round_number].count(winner_index), snapshot
+        for index in (0, 1):
+            expected = 25 * round_winners[:round_number].count(index)
+            if round_number == 3 and index == 0:
+                expected += 100  # The match belongs to team 1, the last round to team 2.
+            wait(lambda: progression(index)["view"]["held"] == expected, "winner's XP banked")
+        if round_number < 3:
+            wait(lambda: progression()["ledger"]["open"], "shop after the round recap")
+            ledger = progression()["ledger"]
+            assert ledger["shop"] == round_number, ("duplicate decisive-death shop", ledger)
+            if round_number == 1:
+                assert _probe(host, "SessionSave(1)", "level") == "true"
+                wait(lambda: _probe(host, "SessionSaveExists(1)", "level") == "true", "round shop saved")
+                assert _probe(host, "SessionLoad(1)", "level") == "true"
+                wait(lambda: host.bridge.status()["online"]["lobby_waiting"] and
+                     _probe(host, "LobbyGetSaveSlot()") == "1", "saved round shop reopened in the lobby")
+                assert _probe(host, "StartSelectedLobbyMap()") == "true"
+                _ready(host, SANDBOX_MAP)
+                wait(lambda: progression()["ledger"]["open"] and scores().get("winner") == "Team 1",
+                     "round shop restored with the winning score")
+                assert progression()["ledger"]["shop"] == 1
+                assert progression()["view"]["held"] == 25
+                seats = sorted(_rows(host), key=lambda p: not p["host"])
+            for index in (0, 1):
+                assert progression(index, action="ready")["submitted"]
+            wait(lambda: not progression()["ledger"]["open"], "two ready teammates close round shop")
+        else:
+            ledger = progression()["ledger"]
+            assert not ledger["open"] and ledger["shop"] == 2, ledger
+    wait(lambda: host.bridge.status()["online"]["lobby_waiting"], "final scoreboard returns to lobby")
+    assert not script_errors(host), script_errors(host)
+    return {"passed": True, "metrics": {"rounds": 3, "teams": 2}}

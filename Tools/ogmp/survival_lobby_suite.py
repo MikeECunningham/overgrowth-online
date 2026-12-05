@@ -54,8 +54,10 @@ def survival_lobby(ctx):
     # next one, then use Continue and start again with the same lobby settings.
     owner = host.bridge.status()["online"]["players"][0]["id"]
     saved_rules = 'LobbyGetModeSetting("survival_seed")==48003 && LobbyGetModeSetting("survival_starting_race")==2'
-    assert _probe(host, 'LobbySetModeSetting("progression",1) && LobbySetModeSetting("progression_gain_round",1) '
-                        '&& LobbySetModeSetting("progression_shop",0) && LobbySetModeSetting("survival_seed",48003) '
+    assert _probe(host, 'LobbySetModeSetting("progression",1)') == "true"
+    for setting in ("shared", "gain_damage", "gain_round", "gain_match"):
+        assert _probe(host, f'LobbyGetModeSetting("progression_{setting}")') == "1"
+    assert _probe(host, 'LobbySetModeSetting("progression_shop",0) && LobbySetModeSetting("survival_seed",48003) '
                         '&& LobbySetModeSetting("survival_starting_race",2)') == "true"
     assert _probe(host, "LobbyStart()") == "true"
     _ready(host, SANDBOX_MAP)
@@ -75,11 +77,29 @@ def survival_lobby(ctx):
     assert host.bridge.call("progression", actor=owner)["view"]["held"] >= 25
     _code(host, "due=the_time;", "level", "level_specific")
     wait(lambda: state().get("battery") == 2 and live_opponents(), "solo second battery")
+    save = Path(host.writedir, "Data/SessionSaves/slot0.json")
+    manual = save.with_name("slot6.json")
+    assert _probe(host, "SessionSave(6)", "level") == "true"
+    wait(manual.is_file, "manual second-battery checkpoint")
+    wait(lambda: json.loads(save.read_text())["session_mods"][mode]["data"]["battery"] == 2, "battery autosave")
+    checkpoint = save.read_bytes()
+
     _code(host, "SetKnockedOut(_dead); Ragdoll(_RGDL_LIMP);", host.bridge.me()["id"])
     wait(lambda: state().get("phase") == 3, "sole player gets a defeat camera hold")
     assert live_opponents()
     wait(lambda: state().get("phase") == 5, "solo results")
     wait(lambda: "Team 1" in _probe(host, "score_text", "level", "level_specific"), "solo score on screen")
+    assert save.read_bytes() == checkpoint
+    assert _probe(host, "SessionLoad(6)", "level") == "true"
+    wait(lambda: host.bridge.status()["online"]["lobby_waiting"] and not host.bridge.status()["level_loaded"],
+         "manual load from the defeat screen")
+    wait(lambda: _probe(host, "LobbyGetSaveSlot()") == "6", "manual slot selected")
+    assert _probe(host, "StartSelectedLobbyMap()") == "true"
+    _ready(host, SANDBOX_MAP)
+    wait(lambda: state().get("battery") == 2 and live_opponents(), "resume second battery after defeat")
+    _code(host, "SetKnockedOut(_dead); Ragdoll(_RGDL_LIMP);", host.bridge.me()["id"])
+    wait(lambda: state().get("phase") == 5, "resumed run ends")
+
     # Replay from the scoreboard clears committed progression and recreates the
     # original lobby roster on battery one. The pause-menu callback uses the same path.
     host.bridge.call("pointer", x=200, y=100, buttons=1)
@@ -99,13 +119,12 @@ def survival_lobby(ctx):
     host.bridge.call("pointer", x=200, y=100, buttons=0)
     wait(lambda: host.bridge.status()["online"]["lobby_waiting"] and not host.bridge.status()["level_loaded"],
          "sole human returns to a network lobby")
-    save = Path(host.writedir, "Data/SessionSaves/slot0.json")
-    assert json.loads(save.read_text()).get("finished") is True
+    assert json.loads(save.read_text())["session_mods"][mode]["data"]["phase"] in (0, 1, 2, 4)
     assert _probe(host, 'LobbySetModeSetting("progression_gain_round",0) && LobbySetModeSetting("survival_seed",7) '
                         '&& LobbySetModeSetting("survival_starting_race",1)') == "true"
     assert _probe(host, "SessionLoad(0)") == "true"
     wait(lambda: _probe(host, f'LobbyGetModeSetting("progression_gain_round")==1 && {saved_rules}') == "true",
-         "Continue restores the finished run's configured lobby")
+         "Continue restores the last playable checkpoint's configured lobby")
     assert _probe(host, "LobbyGetMap()") == SANDBOX_MAP
     guest.bridge.call("connect", ip="127.0.0.1:29341")
     host.bridge.wait(lambda: len(guest.bridge.status()["online"]["players"]) == 2, 40, what="guest joins")
@@ -149,5 +168,31 @@ def survival_lobby(ctx):
     wait(lambda: guest.bridge.status()["level_loaded"] and
          _probe(guest, 'LobbyGetModeSetting("survival_seed")', "level") == new_seed,
          "guest receives the new seed")
+    # Honour runs keep the pre-existing manual and autosave byte-for-byte intact.
+    assert _probe(host, "SessionLoad(1)", "level") == "true"
+    wait(lambda: not host.bridge.status()["level_loaded"] and host.bridge.status()["online"]["lobby_waiting"],
+         "return to the saved lobby for Honour mode")
+    wait(lambda: _probe(host, "LobbyGetSaveSlot()") == "1", "saved slot queued")
+    assert _probe(host, "LobbySetHonourMode(true)") == "true"
+    wait(lambda: _probe(guest, "LobbyGetHonourMode()") == "true", "Honour mode replicated")
+    previous_auto, previous_manual = save.read_bytes(), card.read_bytes()
+    assert _probe(host, "LobbyStart()") == "true"
+    _ready(host, SANDBOX_MAP)
+    wait(live_opponents, "Honour gameplay")
+    assert _probe(host, "!SessionCanSave() && !SessionSave(1)", "level") == "true"
+    _code(host, 'SessionAutosave(); save_file.GetSave("","honour_test","").SetValue("run","temporary");', "level")
+    assert _probe(host, '!save_file.WriteInPlace()', "level") == "true"
+    wait(lambda: state().get("launched") == 1, "director runs with saving disabled")
+    assert save.read_bytes() == previous_auto and card.read_bytes() == previous_manual
+    assert _probe(host, "LobbyEndGame()", "level") == "true"
+    wait(lambda: not host.bridge.status()["level_loaded"] and host.bridge.status()["online"]["lobby_waiting"],
+         "leave without committing the Honour run")
+    assert _probe(host, '!save_file.SaveExist("","honour_test","")') == "true"
+    assert _probe(host, "SessionLoad(1)") == "true"
+    wait(lambda: _probe(host, "LobbyGetSaveSlot()") == "1", "card selected for next run")
+    assert _probe(host, '!LobbyGetHonourMode() && SessionDelete(1,SessionSaveCard(1,"image"))') == "true"
+    wait(lambda: all(_probe(peer, "LobbyGetSaveSlot()") == "-1" for peer in (host, guest)),
+         "deleting the selected card clears Continue Game for both peers")
+    assert not card.exists() and save.read_bytes() == previous_auto
     assert not script_errors(host) and not script_errors(guest), (script_errors(host), script_errors(guest))
     return {"passed": True, "metrics": {"teams": 2, "restored_map": SANDBOX_MAP}, "notes": []}
