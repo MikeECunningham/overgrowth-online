@@ -84,3 +84,9 @@ For offline builds, pass `-DOVERGROWTH_GNS_SOURCE_DIR=/path/to/GameNetworkingSoc
 `-DOVERGROWTH_GLSLANG_SOURCE_DIR=/path/to/glslang` to CMake.
 The Vulkan compiler loads from `Build/lib64`. If you already provide matching
 `libglslang.so` and `libglslang-default-resource-limits.so`, use `-DBUILD_LINUX_GLSLANG=OFF`.
+
+To test a camp with a second client and a late joiner, close any running game, set
+`OVERGROWTH_DATA` to your Steam installation folder and run
+`python3 -I Tools/ogmp.py run lobby_flow` from the checkout with a graphics session.
+The harness writes separate profiles under `test/run`. Screenshots and logs go to `test/results`.
+The asset-free tests run with `./Build/OvergrowthOnline.bin.x86_64 --run-unit-tests --no-dialogues`.

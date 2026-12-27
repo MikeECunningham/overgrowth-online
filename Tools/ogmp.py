@@ -1,11 +1,11 @@
 """Overgrowth Online automated tests.
 
-    python -I tools/ogmp.py suite smoke          run a suite
-    python -I tools/ogmp.py run connect          run one scenario
-    python -I tools/ogmp.py list                 scenarios and suites
-    python -I tools/ogmp.py stop-all             stop every test instance of ours
+    python -I Tools/ogmp.py suite smoke          run a suite
+    python -I Tools/ogmp.py run connect          run one scenario
+    python -I Tools/ogmp.py list                 scenarios and suites
+    python -I Tools/ogmp.py stop-all             stop every test instance of ours
 
-Each scenario starts its own sandboxed instances (OverhaulOnline.exe, write
+Each scenario starts its own sandboxed instances (write
 dirs under test/run), drives them through the test bridge, then closes them.
 Results (JSON, logs, screenshots) go to test/results/<stamp>_<name>/.
 It refuses to run while the user's own Overgrowth is running.
