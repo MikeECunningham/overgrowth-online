@@ -132,8 +132,9 @@ def lobby_flow(ctx):
     # A story chapter; a second guest joins during it
     escaped = STORY_CARD.replace('"', '\\"')
     host.bridge.call("exec", target="level", code=f'Online_LobbySetCard("{escaped}");')
-    time.sleep(1.0)
-    if "Lugaru" not in _lobby(client)["snapshot"].get("card", {}).get("title", ""):
+    # Delivery follows the first simulation tick in the new camp. Shader
+    # compilation on a fresh profile can take longer than a second.
+    if not _wait(lambda: "Lugaru" in _lobby(client)["snapshot"].get("card", {}).get("title", ""), 20):
         fails.append(f"the story card didn't reach the guest: {_lobby(client)['snapshot'].get('card')}")
     refused = _lobby(host, op="start", force=True)  # (nobody else ready: refused)
     m["force_alone_refused"] = (not refused.get("started"), refused.get("why"))

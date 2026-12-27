@@ -277,9 +277,10 @@ class Engine : public ModLoadingCallback {
     int last_loading_input_time;
     int level_updated_;
     SceneGraph* scenegraph_;
-    static const int kFPSLabelMaxLen = 64;
-    char fps_label_str[kFPSLabelMaxLen];
-    char frame_time_label_str[kFPSLabelMaxLen];
+    // Three fixed-precision frame times, including a long load or suspended window.
+    static const int kFPSLabelMaxLen = 192;
+    char fps_label_str[kFPSLabelMaxLen]{};
+    char frame_time_label_str[kFPSLabelMaxLen]{};
 
     // Used for loading thread to tell main thread if it is done
     std::mutex loading_mutex_;

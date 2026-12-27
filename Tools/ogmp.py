@@ -23,10 +23,7 @@ from ogmp.instance import RESULTS, stop_all, user_game_running, log_errors  # no
 from ogmp.scenarios import SCENARIOS, SUITES, Context  # noqa: E402
 
 # Fatal-level lines that stock 1.4 data produce too (seen since Phase 0)
-KNOWN_FATAL = ("Got invalid mod id",
-               # VFormatString truncated a string (common.h:36), once at level load in online
-               # sessions since Phase 1; harmless (a cut label), source not pinned down yet
-               'Internal/common.h:  36: Failed assert "false"')
+KNOWN_FATAL = ("Got invalid mod id",)
 
 
 def run_one(name, out_root):
