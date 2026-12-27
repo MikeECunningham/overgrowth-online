@@ -295,7 +295,7 @@ void CampUpdate() {
     while(imGUI.getMessageQueueSize() > 0) {
         HandleMessage(imGUI.getNextMessage());
     }
-    imGUI.update();
+    UpdateMenuGUI();
     if(picker != "" && GetInputPressed(0, "menu_back")) HandleMessage(IMMessage("pick_close"));
     if(Online_CampAction("typing", 0, "") == "") UpdateController();
 }

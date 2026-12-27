@@ -648,7 +648,7 @@ void LevelUpdate(int paused) {
     if(has_gui && !cheat_menu_hidden){
         if(!draw_settings && !toggle_gui) UpdatePauseMenu();
         UpdateSettings(false);
-        imGUI.update();
+        UpdateMenuGUI();
         if(!capture_input) {
             UpdateMovingSlider();
             UpdateController();

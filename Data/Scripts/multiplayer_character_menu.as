@@ -88,7 +88,7 @@ void Update() {
             BuildUI();
         }
     }
-    imGUI.update();
+    UpdateMenuGUI();
     if(!player_name.active) UpdateController();
 }
 

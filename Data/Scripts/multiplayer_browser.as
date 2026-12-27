@@ -1063,7 +1063,7 @@ void Update() {
         }
     }
 
-    imGUI.update();
+    UpdateMenuGUI();
     if(!text_box_ip.active) {
         UpdateController();
     }

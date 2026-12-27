@@ -32,7 +32,6 @@ float border_size = 4.0f;  // (Overgrowth Online: thin, in the menus' colours)
 vec4 border_color = vec4(0.914f,0.882f,0.824f,0.5f);
 vec4 border_color_locked = vec4(0.89f,0.706f,0.353f,1.0f);
 bool controller_active = GetControllerActive();
-vec2 mouse_position;
 bool controller_wraparound = false;
 float input_interval_timer = 0.0f;
 float input_longpress_timer = 0.0f;
@@ -450,14 +449,40 @@ void UpdateInput() {
 	}
 }
 
+// Release the previously focused row before IMGUI handles the new press.
+// A click at an unmoved pointer must work even if the pad was used last.
+void ReleaseControllerFocus() {
+    if(!UsingMenuPointer()) return;
+    imGUI.guistate.hoverOff = false;
+    if(!controller_active) return;
+    DeactivateCurrentItem();
+    if(current_controller_item_state != kMainController && controller_stored) {
+        SetCurrentControllerItem(last_active_controller);
+        DeactivateCurrentItem();
+    }
+    SetGrabMouse(false);
+    SetInterlevelData("controller_active", "false");
+    current_item_locked = false;
+    controller_stored = false;
+    @current_item = null;
+    controller_active = false;
+    input_interval_timer = 0.0f;
+    input_longpress_timer = 0.0f;
+}
+
+void UpdateMenuGUI() {
+    ReleaseControllerFocus();
+    imGUI.update();
+}
+
 void UpdateController() {
 	if(first_run) {
-		mouse_position = imGUI.guistate.mousePosition;
 		controller_active = GetInterlevelData("controller_active") == "true";
 		pad_wait = 1;
 		pad_shown_kind = -1;
 		first_run = false;
 	}
+	ReleaseControllerFocus();
 	PadUpdateKeys();
 	// (Overgrowth Online: B closes what is open over the menu first, a list or a question)
 	bool popup = PadPopup() !is null;
@@ -476,28 +501,13 @@ void UpdateController() {
 		return;
 	}
 	if(controller_active) {
-		if(mouse_position != imGUI.guistate.mousePosition && !UsingController()){
-			DeactivateCurrentItem();
-			if(current_controller_item_state != kMainController) {
-				SetCurrentControllerItem(last_active_controller);
-				DeactivateCurrentItem();
-			}
-			SetGrabMouse(false);
-			SetInterlevelData("controller_active", "false");
-			current_item_locked = false;
-			controller_stored = false;
+		if(current_item is null || !PadAttached(current_item)) {
 			@current_item = null;
-			controller_active = false;
+			PadFind();
+		} else if(current_item_locked) {
+			UpdateCurrentItem();
 		} else {
-			mouse_position = UsingController() ? imGUI.guistate.mousePosition : mouse_position;
-			if(current_item is null || !PadAttached(current_item)) {
-				@current_item = null;
-				PadFind();
-			} else if(current_item_locked) {
-				UpdateCurrentItem();
-			} else {
-				UpdateInput();
-			}
+			UpdateInput();
 		}
 	} else if(UsingController() || GetInputPressed(controller_player, "menu_up") || GetInputPressed(controller_player, "menu_down") || GetInputPressed(controller_player, "menu_left") || GetInputPressed(controller_player, "menu_right")) {
 		imGUI.receiveMessage(IMMessage("close_all_open_menus"));
@@ -507,10 +517,8 @@ void UpdateController() {
 		if(current_item !is null) {
 			SetItemActive(current_item);
 		}
-		mouse_position = imGUI.guistate.mousePosition;
 		controller_active = true;
 		SetInterlevelData("controller_active", "true");
-		SetGrabMouse(true);
 
 		if(current_item is null || !PadAttached(current_item)) {
 			@current_item = null;

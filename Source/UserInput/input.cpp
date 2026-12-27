@@ -211,6 +211,7 @@ void Input::CloseJoystick(int instance_id) {
         RC_JoystickStruct js = iter->second;
         SDL_Joystick* joystick = (SDL_Joystick*)js->sdl_joystick;
         if (instance_id == last_joystick && UsingController()) {
+            menu_device_ = MenuDevice::Pointer;
             controller_lost_ = true;
         }
         Gamepad::Close(js->pad);
@@ -366,6 +367,7 @@ void Input::HandleEvent(const SDL_Event& event) {
             break;
         case SDL_MOUSEBUTTONDOWN:
             if (in_focus_) {
+                menu_device_ = MenuDevice::Pointer;
                 last_mouse_event_time = (float)event.common.timestamp;
             }
             if (!ignore_mouse_frame) {
@@ -374,6 +376,7 @@ void Input::HandleEvent(const SDL_Event& event) {
             break;
         case SDL_MOUSEWHEEL:
             if (in_focus_) {
+                menu_device_ = MenuDevice::Pointer;
                 last_mouse_event_time = (float)event.common.timestamp;
             }
             if (!ignore_mouse_frame) {
@@ -391,6 +394,7 @@ void Input::HandleEvent(const SDL_Event& event) {
         }
         case SDL_KEYDOWN: {
             if (in_focus_) {
+                if (!event.key.repeat) menu_device_ = MenuDevice::Keyboard;
                 last_keyboard_event_time = (float)event.common.timestamp;
             }
             const SDL_Keysym& keysym = event.key.keysym;
@@ -452,6 +456,11 @@ void Input::HandleEvent(const SDL_Event& event) {
                         }
                         joystick_sequence_id += moved;
                         if (moved && in_focus_ && !IsPartyPad(sdl_joy->which)) {  // (a stick that rests a little off its middle isn't the player's)
+                            const bool trigger = input == ControllerInput::L_TRIGGER || input == ControllerInput::R_TRIGGER;
+                            if (trigger ? sdl_joy->value > -16000 : std::abs(int(sdl_joy->value)) > 12000) {
+                                menu_device_ = MenuDevice::Pad;
+                                mouse_moved_ = 0.0f;
+                            }
                             last_controller_event_time = (float)event.common.timestamp;
                             last_joystick = sdl_joy->which;
                         }
@@ -466,6 +475,10 @@ void Input::HandleEvent(const SDL_Event& event) {
             const SDL_JoyButtonEvent* button = &event.jbutton;
             if (in_focus_ && button->state == SDL_PRESSED && PairPad(button->which)) break;
             if (in_focus_ && !IsPartyPad(button->which)) {
+                if (button->state == SDL_PRESSED) {
+                    menu_device_ = MenuDevice::Pad;
+                    mouse_moved_ = 0.0f;
+                }
                 last_controller_event_time = (float)event.common.timestamp;
                 last_joystick = button->which;
             }
@@ -485,6 +498,10 @@ void Input::HandleEvent(const SDL_Event& event) {
         case SDL_JOYHATMOTION: {
             const SDL_JoyHatEvent* hat = &event.jhat;
             if (in_focus_ && !IsPartyPad(hat->which)) {
+                if (hat->value != SDL_HAT_CENTERED) {
+                    menu_device_ = MenuDevice::Pad;
+                    mouse_moved_ = 0.0f;
+                }
                 last_controller_event_time = (float)event.common.timestamp;
                 last_joystick = hat->which;
             }
@@ -608,7 +625,9 @@ void Input::MouseMoved(const SDL_Event& event) {
     }
     mouse_moved_at_ = event.common.timestamp;
     mouse_moved_ += std::abs(event.motion.xrel) + std::abs(event.motion.yrel);
+    if (!event.motion.xrel && !event.motion.yrel) return;
     if (mouse_moved_ > 12.0f || !UsingController()) {
+        menu_device_ = MenuDevice::Pointer;
         last_mouse_event_time = (float)event.common.timestamp;
     }
 }
@@ -617,8 +636,11 @@ bool Input::pretend_controller = false;
 
 bool Input::UsingController() const {
     if (pretend_controller) return true;
-    return !open_joysticks_.empty() && last_controller_event_time > 0.0f &&
-           last_controller_event_time >= std::max(last_mouse_event_time, last_keyboard_event_time);
+    return !open_joysticks_.empty() && menu_device_ == MenuDevice::Pad;
+}
+
+bool Input::UsingMenuPointer() const {
+    return !pretend_controller && menu_device_ == MenuDevice::Pointer;
 }
 
 bool Input::TakeControllerLost() {

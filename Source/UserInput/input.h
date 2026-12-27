@@ -81,6 +81,7 @@ class Input {
     bool TakeControllerLost();
     // Overgrowth Online: the player holds a controller now, not the mouse or the keyboard
     bool UsingController() const;
+    bool UsingMenuPointer() const;
     static bool pretend_controller;  // (menus drawn without the game: Testing/script_check.cpp)
     int last_joystick = -1;
     // Overgrowth Online: something open in a menu script (a list, a question) closes with the back button itself
@@ -176,6 +177,12 @@ class Input {
     std::vector<int> party_pads_;
     bool PairPad(int id);
     bool IsPartyPad(int id) const;
+    // A press, not a release from the previous device, hands over a menu.
+    // Keep the old event timestamps for scripts, even on a timestamp tie.
+    enum class MenuDevice { Pointer,
+                            Keyboard,
+                            Pad };
+    MenuDevice menu_device_ = MenuDevice::Pointer;
     float mouse_moved_ = 0.0f;
     uint32_t mouse_moved_at_ = 0;
 

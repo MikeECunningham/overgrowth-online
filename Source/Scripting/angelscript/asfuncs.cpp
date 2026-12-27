@@ -508,6 +508,10 @@ static bool AS_IsControllerConnected() {
 }
 
 // Overgrowth Online: what a controller gives back, and which kind it is (UserInput/gamepad.h)
+static bool AS_UsingMenuPointer() {
+    return Input::Instance()->UsingMenuPointer();
+}
+
 static bool AS_UsingController() {
     return Input::Instance()->UsingController();
 }
@@ -541,6 +545,7 @@ static void AS_ControllerSwallow() {
 }
 
 void AttachUIQueries(ASContext* context) {
+    context->RegisterGlobalFunction("bool UsingMenuPointer()", asFUNCTION(AS_UsingMenuPointer), asCALL_CDECL);
     context->RegisterGlobalFunction("bool UsingController()", asFUNCTION(AS_UsingController), asCALL_CDECL);
     context->RegisterGlobalFunction("int ControllerKind(int player)", asFUNCTION(AS_ControllerKind), asCALL_CDECL);
     context->RegisterGlobalFunction("string ControllerIcon(int input)", asFUNCTION(AS_ControllerIcon), asCALL_CDECL);

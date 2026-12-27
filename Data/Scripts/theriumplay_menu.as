@@ -124,7 +124,7 @@ bool CanGoBack() {
 
 void Update() {
     // Do the general GUI updating
-    imGUI.update();
+    UpdateMenuGUI();
 	UpdateController();
     // process any messages produced from the update
     while( imGUI.getMessageQueueSize() > 0 ) {

@@ -461,7 +461,7 @@ void Update() {
         }
     }
 	// Do the general GUI updating
-	imGUI.update();
+	UpdateMenuGUI();
 	UpdateController();
 }
 

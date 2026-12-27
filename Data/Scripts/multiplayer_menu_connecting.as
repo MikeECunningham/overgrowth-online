@@ -157,7 +157,7 @@ void Update() {
                 return;
             }
         }
-        imGUI.update();
+        UpdateMenuGUI();
         return;
     }
     string prompt = CampPrompt();
@@ -212,7 +212,7 @@ void Update() {
     }
 
     // Do the general GUI updating
-    imGUI.update();
+    UpdateMenuGUI();
 }
 
 void UpdateConnectingText() {

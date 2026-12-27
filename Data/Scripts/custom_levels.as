@@ -168,7 +168,7 @@ void Update() {
 		}
     }
 	// Do the general GUI updating
-	imGUI.update();
+	UpdateMenuGUI();
 }
 
 void Resize() {

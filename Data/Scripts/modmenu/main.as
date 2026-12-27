@@ -1222,7 +1222,7 @@ void Update() {
     }
 	// Do the general GUI updating
 	search.Update();
-	imGUI.update();
+	UpdateMenuGUI();
 	UpdateController();
 	UpdateMovingSlider();
 }

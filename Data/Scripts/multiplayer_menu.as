@@ -489,7 +489,7 @@ void Update() {
 
     }
 
-	imGUI.update();
+	UpdateMenuGUI();
 }
 
 void Resize() {

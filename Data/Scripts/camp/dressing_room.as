@@ -307,7 +307,7 @@ void RoomUpdate() {
             ui_dirty = true;
         }
     }
-    imGUI.update();
+    UpdateMenuGUI();
     if(GetInputPressed(0, "menu_back")) imGUI.receiveMessage(IMMessage("back"));
     if(!player_name.active) UpdateController();
 }
