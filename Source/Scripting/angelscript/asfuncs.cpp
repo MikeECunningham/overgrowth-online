@@ -186,16 +186,28 @@ static CScriptArray* AS_GetPlayerStates() {
     return array;
 }
 
+// A script can keep this array after the vector in AS_GetPlayerStates is
+// destroyed. Each element must own its string, including long player names.
 static void PlayerStateDefaultConstructor(PlayerState* self) {
     new (self) PlayerState();
 }
 
+static void PlayerStateCopyConstructor(const PlayerState& other, PlayerState* self) { new (self) PlayerState(other); }
+static void PlayerStateDestructor(PlayerState* self) { self->~PlayerState(); }
+static PlayerState& PlayerStateAssign(const PlayerState& other, PlayerState* self) { return *self = other; }
+static int PlayerStatePing(const PlayerState* self) { return self->ping; }
+static void SetPlayerStatePing(int ping, PlayerState* self) { self->ping = uint16_t(ping); }
+
 void AttachASNetwork(ASContext* context) {
-    context->RegisterObjectType("PlayerState", sizeof(PlayerState), asOBJ_VALUE | asOBJ_POD);
+    context->RegisterObjectType("PlayerState", sizeof(PlayerState), asOBJ_VALUE | asGetTypeTraits<PlayerState>());
     context->RegisterObjectProperty("PlayerState", "string playername", asOFFSET(PlayerState, playername));
     context->RegisterObjectProperty("PlayerState", "int avatar_id", asOFFSET(PlayerState, object_id));
-    context->RegisterObjectProperty("PlayerState", "int ping", asOFFSET(PlayerState, ping));
+    context->RegisterObjectMethod("PlayerState", "int get_ping() const", asFUNCTION(PlayerStatePing), asCALL_CDECL_OBJLAST);
+    context->RegisterObjectMethod("PlayerState", "void set_ping(int)", asFUNCTION(SetPlayerStatePing), asCALL_CDECL_OBJLAST);
     context->RegisterObjectBehaviour("PlayerState", asBEHAVE_CONSTRUCT, "void f()", asFUNCTION(PlayerStateDefaultConstructor), asCALL_CDECL_OBJLAST);
+    context->RegisterObjectBehaviour("PlayerState", asBEHAVE_CONSTRUCT, "void f(const PlayerState &in)", asFUNCTION(PlayerStateCopyConstructor), asCALL_CDECL_OBJLAST);
+    context->RegisterObjectBehaviour("PlayerState", asBEHAVE_DESTRUCT, "void f()", asFUNCTION(PlayerStateDestructor), asCALL_CDECL_OBJLAST);
+    context->RegisterObjectMethod("PlayerState", "PlayerState &opAssign(const PlayerState &in)", asFUNCTION(PlayerStateAssign), asCALL_CDECL_OBJLAST);
 
     context->RegisterGlobalFunction("array<PlayerState>@ GetPlayerStates()", asFUNCTION(AS_GetPlayerStates), asCALL_CDECL);
 
