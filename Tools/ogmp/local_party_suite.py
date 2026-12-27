@@ -1,15 +1,17 @@
 """Two connections, each with a keyboard and an extra local gamepad."""
+import json
 import math
 import time
 
 from .arena_suite import Log
-from .lobby_suite import ARENA_CARD, CAMP, _lobby, _level, _wait, join, wait_loaded
+from .lobby_suite import ARENA_CARD, CAMP, STORY_CARD, _lobby, _level, _wait, join, wait_loaded
 
 
-def local_party(ctx):
+def local_party(ctx, story=False):
     metrics = {}
     host = ctx.instance("host", width=960, height=540)
-    _lobby(host, op="open", camp=CAMP, card=ARENA_CARD)
+    card = json.loads(STORY_CARD) if story else ARENA_CARD
+    _lobby(host, op="open", camp=CAMP, card=card)
     wait_loaded(host)
     host.bridge.wait(lambda: host.bridge.call("start_session")["started"], 60, what="host session")
 
@@ -55,6 +57,9 @@ def local_party(ctx):
                 and all(math.dist(p, q) > 0.4 for i, p in enumerate(positions) for q in positions[:i]))
 
     assert _wait(lambda: all(seated(p) for p in peers), 45), [p.bridge.state() for p in peers]
+    for p in peers:
+        scan = p.bridge.call("nan_scan")
+        assert not scan["characters"], scan["characters"]
     ctx.shot(host, "paired")
     host.bridge.call("exec", target="level_specific", code='HandleMessage(IMMessage("people"));')
     time.sleep(0.6)
@@ -66,29 +71,44 @@ def local_party(ctx):
     assert _wait(lambda: all(m["ready"] for m in roster(client)), 8)
     started = _lobby(host, op="start")
     assert started["started"], started
-    assert _wait(lambda: all("waterfall" in _level(p).lower() for p in peers), 90)
-    host.bridge.wait(lambda: host.bridge.call("start_session")["started"], 60, what="arena")
-    messages = Log(host)
-    assert _wait(lambda: "ohl arena fight" in messages.drain(), 90), "Arena did not begin"
+    assert _wait(lambda: all(card["level"].lower() in _level(p).lower() for p in peers), 90)
+    host.bridge.wait(lambda: host.bridge.call("start_session")["started"], 60, what=card["mode"])
+    if story:
+        from .coop_story_suite import _skip_dialogues
+        _skip_dialogues(host)
+    else:
+        messages = Log(host)
+        assert _wait(lambda: "ohl arena fight" in messages.drain(), 90), "Arena did not begin"
+
     def locals_by_pad(p):
         return {c["controller_id"]: c for c in p.bridge.state() if c["controlled"] and not c["remote"]}
-    assert _wait(lambda: all(set(locals_by_pad(p)) == {0, 1} for p in peers), 20)
+
+    def players(p):
+        return [c for c in p.bridge.state() if c["controlled"]]
+
+    assert _wait(lambda: all(set(locals_by_pad(p)) == {0, 1} and len(players(p)) == 4 for p in peers), 30)
     baseline = []
     for p in peers:
         ctx.shot(p, "split")
-        chars = p.bridge.state()
+        chars = players(p)
         own = locals_by_pad(p)
+        scan = p.bridge.call("nan_scan")
+        assert not scan["characters"], scan["characters"]
         assert len(chars) == 4 and own[1]["camera_id"] == 1, chars
         assert len(set(c["controller_id"] for c in chars)) == 4
         metrics[p.name] = [c["common_id"] for c in own.values()]
         baseline.append(own)
-        p.bridge.call("pad", axis=1, value=-1)
-    assert len(set(metrics[host.name] + metrics[client.name])) == 4
-    for p, before in zip(peers, baseline):
-        assert _wait(lambda: math.dist(locals_by_pad(p)[1]["pos"], before[1]["pos"]) > 1, 20), (p.name, before[1]["pos"], locals_by_pad(p)[1]["pos"])
-        p.bridge.call("pad", axis=1, value=0)
-        assert math.dist(locals_by_pad(p)[0]["pos"], before[0]["pos"]) < 0.8, "Pad moved leader"
-        assert _wait(lambda: any(c["common_id"] == before[1]["common_id"] and math.dist(c["pos"], before[1]["pos"]) > .7 for c in (client if p == host else host).bridge.state()), 12), "Guest movement not replicated"
+    shared = set(metrics[host.name] + metrics[client.name])
+    assert len(shared) == 4 and all({c["common_id"] for c in players(p)} == shared for p in peers)
+    # The story chapter can start in a cutscene. Test free movement in the arena.
+    if not story:
+        for p, before in zip(peers, baseline):
+            p.bridge.call("pad", axis=1, value=-1)
+            assert _wait(lambda: math.dist(locals_by_pad(p)[1]["pos"], before[1]["pos"]) > 1, 20), (p.name, before[1]["pos"], locals_by_pad(p)[1]["pos"])
+            p.bridge.call("pad", axis=1, value=0)
+            assert math.dist(locals_by_pad(p)[0]["pos"], before[0]["pos"]) < 0.8, "Pad moved leader"
+            assert _wait(lambda: any(c["common_id"] == before[1]["common_id"] and math.dist(c["pos"], before[1]["pos"]) > .7 for c in (client if p == host else host).bridge.state()), 12), "Guest movement not replicated"
+
     _lobby(host, op="back")
     assert _wait(lambda: all(_lobby(p)["in_camp"] and "camp_lake" in _level(p).lower() for p in peers), 90)
     host.bridge.wait(lambda: host.bridge.call("start_session")["started"], 60, what="camp return")

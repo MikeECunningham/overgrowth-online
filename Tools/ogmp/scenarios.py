@@ -1109,7 +1109,13 @@ def _local_party(ctx):
     return local_party(ctx)
 
 
+def _local_party_story(ctx):
+    from .local_party_suite import local_party
+    return local_party(ctx, story=True)
+
+
 SCENARIOS["local_party"] = _local_party
+SCENARIOS["local_party_story"] = _local_party_story
 
 
 def _local_four(ctx):

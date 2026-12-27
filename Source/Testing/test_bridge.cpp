@@ -1339,7 +1339,18 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                 for (const vec3& p : r->skeleton_.points) {
                     points = points || bad3(p);
                 }
-                if (pos || disp || net || phys || points) {
+                // A finite but out-of-range expression can move a few vertices
+                // several metres while every bone and joint remains valid.
+                bool expression = false;
+                for (const auto& target : r->morph_targets) {
+                    const float last = target.morph_targets.empty() ? 0.0f : (float)(target.morph_targets.size() - 1);
+                    if (!(target.disp_weight >= 0.0f && target.disp_weight <= 1.0f &&
+                          target.mod_weight >= 0.0f && target.mod_weight <= last)) {
+                        expression = true;
+                        break;
+                    }
+                }
+                if (pos || disp || net || phys || points || expression) {
                     Json::Value e;
                     e["id"] = mo->GetID();
                     e["proxy"] = mo->network_proxy;
@@ -1348,6 +1359,7 @@ void TestBridge::Dispatch(const std::string& cmd, const Json::Value& req, Json::
                     e["display"] = disp;
                     e["network"] = net;
                     e["physics"] = phys;
+                    e["expression"] = expression;
                     e["points"] = points;
                     e["display_n"] = (int)r->display_bone_matrices.size();
                     e["network_n"] = (int)r->network_display_bone_matrices.size();
