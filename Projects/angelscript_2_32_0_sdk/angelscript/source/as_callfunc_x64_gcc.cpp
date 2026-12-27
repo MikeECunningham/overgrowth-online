@@ -73,9 +73,9 @@ static asQWORD __attribute__((noinline)) X64_CallFunction(const asQWORD *args, i
 
 	__asm__ __volatile__ (
 
-		"  movq %0, %%rcx \n"	// rcx = cnt
-		"  movq %1, %%r10 \n"	// r10 = args
-		"  movq %2, %%r11 \n"	// r11 = func
+		"  movq %[count], %%rcx \n"	// rcx = cnt
+		"  movq %[bank], %%r10 \n"	// r10 = args
+		"  movq %[function], %%r11 \n"	// r11 = func
 
 	// Backup stack pointer in R15 that is guaranteed to maintain its value over function calls
 		"  movq %%rsp, %%r15 \n"
@@ -101,17 +101,17 @@ static asQWORD __attribute__((noinline)) X64_CallFunction(const asQWORD *args, i
 	// Push the stack parameters, i.e. the arguments that won't be loaded into registers
 		"  movq %%rcx, %%rsi \n"
 		"  testl %%esi, %%esi \n"
-		"  jle endstack \n"
+		"  jle .Langel_endstack%= \n"
 		"  subl $1, %%esi \n"
 		"  xorl %%edx, %%edx \n"
 		"  leaq 8(, %%rsi, 8), %%rcx \n"
-		"loopstack: \n"
+		".Langel_loopstack%=: \n"
 		"  movq 112(%%r10, %%rdx), %%rax \n"
 		"  pushq %%rax \n"
 		"  addq $8, %%rdx \n"
 		"  cmpq %%rcx, %%rdx \n"
-		"  jne loopstack \n"
-		"endstack: \n"
+		"  jne .Langel_loopstack%= \n"
+		".Langel_endstack%=: \n"
 
 	// Populate integer and floating point parameters
 		"  movq %%r10, %%rax \n"
@@ -144,23 +144,28 @@ static asQWORD __attribute__((noinline)) X64_CallFunction(const asQWORD *args, i
 #endif
 
 	// Put return value in retQW1 and retQW2, using either RAX:RDX or XMM0:XMM1 depending on type of return value
-		"  movl %5, %%ecx \n"
-		"  testb %%cl, %%cl \n"
-		"  je intret \n"
-		"  lea %3, %%rax \n"
+		"  cmpb $0, %[floating] \n"
+		"  je .Langel_intret%= \n"
+		"  lea %[low], %%rax \n"
 		"  movq %%xmm0, (%%rax) \n"
-		"  lea %4, %%rdx \n"
+		"  lea %[high], %%rdx \n"
 		"  movq %%xmm1, (%%rdx) \n"
-		"  jmp endcall \n"
-		"intret: \n"
-		"  movq %%rax, %3 \n"
-		"  movq %%rdx, %4 \n"
-		"endcall: \n"
+		"  jmp .Langel_endcall%= \n"
+		".Langel_intret%=: \n"
+		"  movq %%rax, %[low] \n"
+		"  movq %%rdx, %[high] \n"
+		".Langel_endcall%=: \n"
 
-		: : "g" ((asQWORD)cnt), "g" (args), "g" (func), "m" (retQW1), "m" (retQW2), "m" (returnFloat)
-		: "%xmm0", "%xmm1", "%xmm2", "%xmm3", "%xmm4", "%xmm5", "%xmm6", "%xmm7", 
+		// Overdone: the call reads the pointed-to bank and can modify
+		// arbitrary memory. LTO can otherwise remove writes (including
+		// 'this') or tail-call with a pointer into a discarded frame.
+		: [low] "=m" (retQW1), [high] "=m" (retQW2)
+		: [count] "g" ((asQWORD)cnt), [bank] "g" (args), [function] "g" (func),
+		  [floating] "m" (returnFloat), "m" (*args)
+		: "memory", "cc", "%xmm0", "%xmm1", "%xmm2", "%xmm3", "%xmm4", "%xmm5", "%xmm6", "%xmm7",
+		  "%xmm8", "%xmm9", "%xmm10", "%xmm11", "%xmm12", "%xmm13", "%xmm14", "%xmm15",
 		  "%rdi", "%rsi", "%rax", "%rdx", "%rcx", "%r8", "%r9", "%r10", "%r11", "%r15");
-		
+
 	return retQW1;
 }
 
@@ -204,6 +209,32 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	{
 		vftable = *((funcptr_t**)obj);
 		func = vftable[FuncPtrToUInt(asFUNCTION_t(func)) >> 3];
+	}
+
+	// Overdone: at most three explicit arguments, a receiver and a hidden
+	// return pointer always fit in registers. Use the original assembly shim
+	// to preserve both halves of integer and SSE aggregate returns.
+	typedef asSSystemFunctionInterface Shape;
+	if( sysFunc->shortArgs[0] != Shape::General )
+	{
+		asQWORD bank[MAX_CALL_INT_REGISTERS + MAX_CALL_SSE_REGISTERS] = {};
+		int integer = 0, real = MAX_CALL_INT_REGISTERS;
+		if( sysFunc->hostReturnInMemory ) bank[integer++] = (asPWORD)retPointer;
+		const int convention = sysFunc->callConv;
+		if( convention == ICC_THISCALL || convention == ICC_VIRTUAL_THISCALL || convention == ICC_CDECL_OBJFIRST )
+			bank[integer++] = (asPWORD)obj;
+		for( int i = 0; i < 3; ++i )
+		{
+			const int kind = sysFunc->shortArgs[i];
+			if( kind == Shape::End ) break;
+			const bool wide = kind == Shape::Wide || kind == Shape::Double;
+			const int slot = kind >= Shape::Single ? real++ : integer++;
+			if( wide ) memcpy(bank + slot, args, sizeof(asQWORD));
+			else bank[slot] = *args;
+			args += wide ? 2 : 1;
+		}
+		if( convention == ICC_CDECL_OBJLAST ) bank[integer] = (asPWORD)obj;
+		return X64_CallFunction(bank, 0, func, retQW2, sysFunc->hostReturnFloat);
 	}
 
 	// Determine the type of the arguments, and prepare the input array for the X64_CallFunction 

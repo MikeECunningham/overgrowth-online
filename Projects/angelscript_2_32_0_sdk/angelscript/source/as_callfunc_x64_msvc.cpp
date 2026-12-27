@@ -107,7 +107,8 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	void   **vftable;
 
 	asQWORD  allArgBuffer[64];
-	asQWORD  floatArgBuffer[4];
+	allArgBuffer[0] = allArgBuffer[1] = allArgBuffer[2] = allArgBuffer[3] = 0;
+	asQWORD  floatArgBuffer[4] = {};
 
 	int callConv = sysFunc->callConv;
 
@@ -158,7 +159,9 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	// Move the arguments to the buffer
 	asUINT dpos = paramSize;
 	asUINT spos = 0;
-	for( asUINT n = 0; n < descr->parameterTypes.GetLength(); n++ )
+	if( sysFunc->shortArgs[0] != asSSystemFunctionInterface::General )
+		sysFunc->PackShortArgs(args, allArgBuffer, floatArgBuffer, paramSize);
+	else for( asUINT n = 0; n < descr->parameterTypes.GetLength(); n++ )
 	{
 		asCDataType &dt = descr->parameterTypes[n];
 		if( dt.IsObject() && !dt.IsObjectHandle() && !dt.IsReference() )

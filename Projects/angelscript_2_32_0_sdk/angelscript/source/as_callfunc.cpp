@@ -236,6 +236,33 @@ int PrepareSystemFunctionGeneric(asCScriptFunction *func, asSSystemFunctionInter
 }
 
 // This function should prepare system functions so that it will be faster to call them
+#if defined(AS_X64_GCC) || defined(AS_X64_MSVC) || defined(AS_X64_MINGW)
+// Overdone: avoid type reflection and the general stack rearrangement on
+// small scalar/reference calls. Cleanup and return handling stay in the SDK.
+void asSSystemFunctionInterface::PrepareShortArgs(const asCScriptFunction *func)
+{
+	const asUINT count = func->parameterTypes.GetLength();
+	shortArgs[0] = General;
+	if( count > 3 || callConv < ICC_CDECL || callConv > ICC_CDECL_OBJFIRST )
+		return;
+	for( asUINT i = 0; i < 3; ++i )
+	{
+		if( i >= count ) { shortArgs[i] = End; break; }
+		const asCDataType &p = func->parameterTypes[i];
+		if( p.GetTokenType() == ttQuestion || !(p.IsPrimitive() || p.IsReference() || p.IsObjectHandle()) )
+		{
+			shortArgs[0] = General;
+			return;
+		}
+		const int words = p.GetSizeOnStackDWords();
+		if( words != 1 && words != 2 ) { shortArgs[0] = General; return; }
+		if( !p.IsReference() && p.IsFloatType() ) shortArgs[i] = Single;
+		else if( !p.IsReference() && p.IsDoubleType() ) shortArgs[i] = Double;
+		else shortArgs[i] = words == 1 ? Word : Wide;
+	}
+}
+#endif
+
 int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *internal, asCScriptEngine *engine)
 {
 #ifdef AS_MAX_PORTABILITY
@@ -415,6 +442,10 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
 
 	// Calculate the size needed for the parameters
 	internal->paramSize = func->GetSpaceNeededForArguments();
+
+#if defined(AS_X64_GCC) || defined(AS_X64_MSVC) || defined(AS_X64_MINGW)
+	internal->PrepareShortArgs(func);
+#endif
 
 	// Verify if the function takes any objects by value
 	asUINT n;

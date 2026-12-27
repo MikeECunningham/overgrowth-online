@@ -316,6 +316,17 @@ IF(BUILD_OVERGROWTH)
     ADD_DEFINITIONS(-DBT_THREADSAFE=1)
     ADD_SUBDIRECTORY(bullet3-2.89 bullet3-2.89)
     ADD_SUBDIRECTORY(angelscript_2_32_0_sdk/angelscript/projects/cmake angelscript_2_32_0_sdk)
+    # Exercise the actual bundled ABI without starting the game or installing assets.
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../test/script/bindings.cpp")
+        add_executable(script_bindings EXCLUDE_FROM_ALL ../test/script/bindings.cpp)
+        target_include_directories(script_bindings PRIVATE angelscript_2_32_0_sdk/angelscript/include)
+        target_link_libraries(script_bindings PRIVATE angelscript)
+        add_custom_target(check_script_bindings
+            COMMAND $<TARGET_FILE:script_bindings>
+            DEPENDS script_bindings
+            VERBATIM)
+        set_property(TARGET script_bindings check_script_bindings PROPERTY FOLDER "Tests")
+    endif()
 
     #Put subprojects in the "Support" folder
     SET_PROPERTY(GLOBAL PROPERTY USE_FOLDERS ON)

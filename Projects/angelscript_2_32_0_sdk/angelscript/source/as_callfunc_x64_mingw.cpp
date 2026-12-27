@@ -48,17 +48,17 @@
 
 BEGIN_AS_NAMESPACE
 
-static asQWORD __attribute__((noinline)) CallX64(const asQWORD *args, const asQWORD *floatArgs, const int paramSize, asQWORD func)
+static asQWORD __attribute__((noinline)) CallX64(const asQWORD *args, const asQWORD *floatArgs, const int paramSize, asQWORD func, bool returnFloat)
 {
-	volatile asQWORD ret = 0;
+	asQWORD ret, real;
 
 	__asm__ __volatile__ (
 		"# Move the parameters into registers before the rsp is modified\n"
-		"mov %1, %%r10\n" // r10 = args
-		"mov %2, %%r11\n" // r11 = floatArgs
+		"mov %2, %%r10\n" // r10 = args
+		"mov %3, %%r11\n" // r11 = floatArgs
 		"xor %%r12, %%r12\n"
-		"mov %3, %%r12d\n"
-		"mov %4, %%r14\n" // r14 = func
+		"mov %4, %%r12d\n"
+		"mov %5, %%r14\n" // r14 = func
 
         "# Store the stack pointer in r15 since it is guaranteed not to change over a function call\n"
         "mov %%rsp, %%r15\n"
@@ -81,7 +81,7 @@ static asQWORD __attribute__((noinline)) CallX64(const asQWORD *args, const asQW
 
 		"# Jump straight to calling the function if no parameters\n"
 		"cmp $0,%%r12 # Compare paramSize with 0\n"
-		"je callfunc # Jump to call funtion if (paramSize == 0)\n"
+		"je .Langel_callfunc%= # Jump to call funtion if (paramSize == 0)\n"
 
 		"# Copy arguments from script stack to application stack\n"
 		"# Order is (first to last):\n"
@@ -93,8 +93,8 @@ static asQWORD __attribute__((noinline)) CallX64(const asQWORD *args, const asQW
 
 		"# Negate the 4 params from the size to be copied\n"
 		"sub $32,%%r12d\n"
-		"js copyfloat # Jump if negative result\n"
-		"jz copyfloat # Jump if zero result\n"
+		"js .Langel_copyfloat%= # Jump if negative result\n"
+		"jz .Langel_copyfloat%= # Jump if zero result\n"
 
 		"# Now copy all remaining params onto stack allowing space for first four\n"
 		"# params to be flushed back to the stack if required by the callee.\n"
@@ -102,69 +102,40 @@ static asQWORD __attribute__((noinline)) CallX64(const asQWORD *args, const asQW
 		"mov %%rsp,%%r13 # Put the stack pointer into r13\n"
 		"add $32,%%r13 # Leave space for first 4 args on stack\n"
 
-	"copyoverflow:\n"
+	".Langel_copyoverflow%=:\n"
 		"movq (%%r10),%%rdi # Read param from source stack into rdi\n"
 		"movq %%rdi,(%%r13) # Copy param to real stack\n"
 		"add $8,%%r13 # Move virtual stack pointer\n"
 		"add $8,%%r10 # Move source stack pointer\n"
 		"sub $8,%%r12d # Decrement remaining count\n"
-		"jnz copyoverflow # Continue if more params\n"
+		"jnz .Langel_copyoverflow%= # Continue if more params\n"
 
-	"copyfloat:\n"
+	".Langel_copyfloat%=:\n"
 		"# Any floating point params?\n"
 		"cmp $0,%%r11\n"
-		"je callfunc\n"
+		"je .Langel_callfunc%=\n"
 
 		"movlpd   (%%r11),%%xmm0\n"
 		"movlpd  8(%%r11),%%xmm1\n"
 		"movlpd 16(%%r11),%%xmm2\n"
 		"movlpd 24(%%r11),%%xmm3\n"
 
-	"callfunc:\n"
+	".Langel_callfunc%=:\n"
 		"call *%%r14\n"
 
         "# restore stack pointer\n"
         "mov %%r15, %%rsp\n"
 
-		"lea  %0, %%rbx\n"     // Load the address of the ret variable into rbx
-		"movq %%rax,(%%rbx)\n" // Copy the returned value into the ret variable
-
- 		: // no output
-		: "m" (ret), "r" (args), "r" (floatArgs), "r" (paramSize), "r" (func)
-		: "rdi", "rsi", "rsp", "rbx", "r10", "r11", "%r12", "r13", "r14", "r15"
+		// Read both return registers before the compiler can reuse them.
+		"movq %%rax, %0\n"
+		"movq %%xmm0, %1\n"
+		: "=m" (ret), "=m" (real)
+		: "m" (args), "m" (floatArgs), "m" (paramSize), "m" (func)
+		: "memory", "cc", "rdi", "rsi", "r10", "r11", "r12", "r13", "r14", "r15",
+		  "rax", "rcx", "rdx", "r8", "r9", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5"
 	);
 
-	return ret;
-}
-
-static asDWORD GetReturnedFloat()
-{
-	volatile asDWORD ret = 0;
-
-	__asm__ __volatile__ (
-		"lea      %0, %%rax\n"
-		"movss    %%xmm0, (%%rax)"
-		: /* no output */
-		: "m" (ret)
-		: "%rax"
-	);
-
-	return ret;
-}
-
-static asQWORD GetReturnedDouble()
-{
-	volatile asQWORD ret = 0;
-
-	__asm__ __volatile__ (
-		"lea     %0, %%rax\n"
-		"movlpd  %%xmm0, (%%rax)"
-		: /* no optput */
-		: "m" (ret)
-		: "%rax"
-	);
-
-	return ret;
+	return returnFloat ? real : ret;
 }
 
 asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &/*retQW2*/, void *secondObject)
@@ -172,13 +143,13 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	asCScriptEngine *engine = context->m_engine;
 	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
 
-	asQWORD  retQW             = 0;
 	void    *func              = (void*)sysFunc->func;
 	asUINT   paramSize         = 0; // QWords
 	void   **vftable;
 
 	asQWORD  allArgBuffer[64];
-	asQWORD  floatArgBuffer[4];
+	allArgBuffer[0] = allArgBuffer[1] = allArgBuffer[2] = allArgBuffer[3] = 0;
+	asQWORD  floatArgBuffer[4] = {};
 
 	int callConv = sysFunc->callConv;
 
@@ -243,7 +214,9 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	// Move the arguments to the buffer
 	asUINT dpos = paramSize;
 	asUINT spos = 0;
-	for( asUINT n = 0; n < descr->parameterTypes.GetLength(); n++ )
+	if( sysFunc->shortArgs[0] != asSSystemFunctionInterface::General )
+		sysFunc->PackShortArgs(args, allArgBuffer, floatArgBuffer, paramSize);
+	else for( asUINT n = 0; n < descr->parameterTypes.GetLength(); n++ )
 	{
 		if( descr->parameterTypes[n].IsObject() && !descr->parameterTypes[n].IsObjectHandle() && !descr->parameterTypes[n].IsReference() )
 		{
@@ -326,18 +299,8 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, 
 	}
 #endif
 
-	retQW = CallX64(allArgBuffer, floatArgBuffer, paramSize*8, (asPWORD)func);
+	return CallX64(allArgBuffer, floatArgBuffer, paramSize*8, (asPWORD)func, sysFunc->hostReturnFloat);
 
-	// If the return is a float value we need to get the value from the FP register
-	if( sysFunc->hostReturnFloat )
-	{
-		if( sysFunc->hostReturnSize == 1 )
-			*(asDWORD*)&retQW = GetReturnedFloat();
-		else
-			retQW = GetReturnedDouble();
-	}
-
-	return retQW;
 }
 
 END_AS_NAMESPACE

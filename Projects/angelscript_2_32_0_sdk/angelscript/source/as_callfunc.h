@@ -129,6 +129,31 @@ struct asSSystemFunctionInterface
 	int                  hostReturnSize;
 	int                  paramSize;
 	bool                 takesObjByVal;
+#if defined(AS_X64_GCC) || defined(AS_X64_MSVC) || defined(AS_X64_MINGW)
+	// Overdone: placed in existing alignment padding. Recomputed after
+	// template substitution. Only the argument shape is cached, no pointers.
+	enum ShortArg { End, Word, Wide, Single, Double, General };
+	asBYTE shortArgs[3];
+	void PrepareShortArgs(const asCScriptFunction *func);
+#if defined(AS_X64_MSVC) || defined(AS_X64_MINGW)
+	// The Win64 ABI numbers both integer and floating registers by
+	// position, including hidden object/return parameters.
+	void PackShortArgs(const asDWORD *args, asQWORD *all, asQWORD *real, asUINT &position) const
+	{
+		for( int i = 0; i < 3 && shortArgs[i] != End; ++i )
+		{
+			const int kind = shortArgs[i];
+			const bool wide = kind == Wide || kind == Double;
+			asQWORD value = 0;
+			if( wide ) memcpy(&value, args, sizeof(value));
+			else value = *args;
+			if( position < 4 && kind >= Single ) real[position] = value;
+			all[position++] = value;
+			args += wide ? 2 : 1;
+		}
+	}
+#endif
+#endif
 	asCArray<bool>       paramAutoHandles; // TODO: Should be able to remove this array. Perhaps the flags can be stored together with the inOutFlags in asCScriptFunction?
 	bool                 returnAutoHandle;
 	int                  compositeOffset;
@@ -143,7 +168,12 @@ struct asSSystemFunctionInterface
 	};
 	asCArray<SClean>     cleanArgs;
 
-	asSSystemFunctionInterface() : func(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), hostReturnInMemory(false), hostReturnFloat(false), hostReturnSize(0), paramSize(0), takesObjByVal(false), returnAutoHandle(false), compositeOffset(0), isCompositeIndirect(false), auxiliary(0) {}
+	asSSystemFunctionInterface() : func(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), hostReturnInMemory(false), hostReturnFloat(false), hostReturnSize(0), paramSize(0), takesObjByVal(false), returnAutoHandle(false), compositeOffset(0), isCompositeIndirect(false), auxiliary(0) {
+#if defined(AS_X64_GCC) || defined(AS_X64_MSVC) || defined(AS_X64_MINGW)
+		shortArgs[0] = General;
+		shortArgs[1] = shortArgs[2] = End;
+#endif
+	}
 
 	asSSystemFunctionInterface(const asSSystemFunctionInterface &in)
 	{
@@ -161,6 +191,9 @@ struct asSSystemFunctionInterface
 		hostReturnSize      = in.hostReturnSize;
 		paramSize           = in.paramSize;
 		takesObjByVal       = in.takesObjByVal;
+#if defined(AS_X64_GCC) || defined(AS_X64_MSVC) || defined(AS_X64_MINGW)
+		for( int i = 0; i < 3; ++i ) shortArgs[i] = in.shortArgs[i];
+#endif
 		paramAutoHandles    = in.paramAutoHandles;
 		returnAutoHandle    = in.returnAutoHandle;
 		compositeOffset     = in.compositeOffset;
