@@ -103,7 +103,9 @@ class BulletWorld {
 
     // parallel (Overgrowth Online): Bullet's multithreaded world on the job system, when
     // BulletJobs::Active(). For the level's world, stepped on the main thread
-    void Init(bool parallel = false);
+    enum class Purpose { Simulation,
+                         RigQueries };
+    void Init(bool parallel = false, Purpose purpose = Purpose::Simulation);
     void Dispose();
     // Overgrowth Online: could a ray from start to end reach anything in this world? False only
     // when it crosses no object's box in the broadphase (all Bullet's ray test could reach)

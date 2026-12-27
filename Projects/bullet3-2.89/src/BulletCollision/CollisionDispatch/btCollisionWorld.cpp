@@ -68,7 +68,8 @@ btCollisionWorld::btCollisionWorld(btDispatcher* dispatcher, btBroadphaseInterfa
 	: m_dispatcher1(dispatcher),
 	  m_broadphasePairCache(pairCache),
 	  m_debugDrawer(0),
-	  m_forceUpdateAllAabbs(true)
+	  m_forceUpdateAllAabbs(true),
+	  m_passivePrefix(0)
 {
 }
 
@@ -199,7 +200,7 @@ void btCollisionWorld::updateAabbs()
 	BT_PROFILE("updateAabbs");
 
 	btTransform predictedTrans;
-	for (int i = 0; i < m_collisionObjects.size(); i++)
+	for (int i = m_forceUpdateAllAabbs ? 0 : m_passivePrefix; i < m_collisionObjects.size(); i++)
 	{
 		btCollisionObject* colObj = m_collisionObjects[i];
 		btAssert(colObj->getWorldArrayIndex() == i);
@@ -238,6 +239,8 @@ void btCollisionWorld::performDiscreteCollisionDetection()
 
 void btCollisionWorld::removeCollisionObject(btCollisionObject* collisionObject)
 {
+	// Overdone: swap removal may have replaced a sleeping body.
+	m_passivePrefix = 0;
 	//bool removeFromBroadphase = false;
 
 	{

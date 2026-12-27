@@ -615,6 +615,24 @@ void btDbvt::remove(btDbvtNode* leaf)
 	--m_leaves;
 }
 
+// Overdone: the two broadphase trees use the same allocator. Reuse the
+// leaf and recycle its detached branch, preserving insertion order and
+// replacing the moving tree's expanded bounds with the proxy bounds.
+void btDbvt::transferLeaf(btDbvtNode* leaf, btDbvt& destination, const btDbvtVolume& volume)
+{
+	btAssert(this != &destination);
+	removeleaf(this, leaf);
+	--m_leaves;
+	if (!destination.m_free)
+	{
+		destination.m_free = m_free;
+		m_free = 0;
+	}
+	leaf->volume = volume;
+	insertleaf(&destination, destination.m_root, leaf);
+	++destination.m_leaves;
+}
+
 //
 void btDbvt::write(IWriter* iwriter) const
 {

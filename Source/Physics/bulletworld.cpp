@@ -176,15 +176,22 @@ class FusedMotionWorld final : public btDiscreteDynamicsWorldMt {
 }  // namespace
 #endif
 
-void BulletWorld::Init(bool parallel) {
+void BulletWorld::Init(bool parallel, Purpose purpose) {
     Dispose();
     // (runs on the workers when parallel: it only reads the two objects and writes the contact)
     gContactAddedCallback = CustomMaterialCombinerCallback;
-    // collision_configuration_ = new btDefaultCollisionConfiguration(); // 4 mb ram
+    btDefaultCollisionConstructionInfo config;
+    if (purpose == Purpose::RigQueries) {
+        // A skeleton's private shapes answer sweeps and rays. They never
+        // simulate a level's worth of persistent contacts. Bullet allocates
+        // overflow on demand, so these sizes are not collision limits.
+        config.m_defaultMaxPersistentManifoldPoolSize = 32;
+        config.m_defaultMaxCollisionAlgorithmPoolSize = 32;
+    }
 #ifdef ALLOW_SOFTBODY
-    collision_configuration_ = new btSoftBodyRigidBodyCollisionConfiguration();
+    collision_configuration_ = new btSoftBodyRigidBodyCollisionConfiguration(config);
 #else
-    collision_configuration_ = new btDefaultCollisionConfiguration();
+    collision_configuration_ = new btDefaultCollisionConfiguration(config);
 #endif
 #ifndef ALLOW_SOFTBODY
     // Overgrowth Online (perf B3): the level's world on all cores. The collision tests
@@ -869,6 +876,7 @@ BulletObject *BulletWorld::CreateRigidBody(SharedShapePtr shape,
     object_list.resize(object_list.size() + 1);
     object_list.back() = new BulletObject();
     BulletObject *object = object_list.back();
+    object->membership = mass != 0.0f ? BulletObject::Membership::Dynamic : BulletObject::Membership::Fixed;
     object->body = body;
     object->SetShape(shape);
     object->visible = true;
@@ -1080,14 +1088,15 @@ void BulletWorld::UnlinkObject(BulletObject *bullet_object) {
         }
     }
 
-    std::list<BulletObject *>::iterator iter;
-    iter = std::find(dynamic_objects_.begin(), dynamic_objects_.end(), bullet_object);
-    if (iter != dynamic_objects_.end()) {
-        dynamic_objects_.erase(iter);
-    }
-    iter = std::find(static_objects_.begin(), static_objects_.end(), bullet_object);
-    if (iter != static_objects_.end()) {
-        static_objects_.erase(iter);
+    // Otherwise every single bone scans the entire level's scenery on
+    // spawn, recovery, and even repeated unlinks of a sleeping ragdoll.
+    if (bullet_object->membership != BulletObject::Membership::Detached) {
+        auto &objects = bullet_object->membership == BulletObject::Membership::Fixed ? static_objects_ : dynamic_objects_;
+        auto iter = std::find(objects.begin(), objects.end(), bullet_object);
+        if (iter != objects.end()) {
+            objects.erase(iter);
+            bullet_object->membership = BulletObject::Membership::Detached;
+        }
     }
     dynamics_world_->removeRigidBody(bullet_object->body);
 }
@@ -1107,6 +1116,7 @@ void BulletWorld::LinkObject(BulletObject *bullet_object) {
         return;
     }
     dynamic_objects_.push_back(bullet_object);
+    bullet_object->membership = BulletObject::Membership::Dynamic;
     dynamics_world_->addRigidBody(bullet_object->body,
                                   bullet_object->collision_group,
                                   bullet_object->collision_flags);
@@ -1785,6 +1795,13 @@ void CenterAtCOMTri(Model &mesh) {
     mesh.old_center += avg_pos;
 }
 
+// Bullet's bulk constructor copies the original point order and computes
+// the six support extrema once. Refreshing after every point makes loading
+// a large convex collision mesh quadratic in its vertex count.
+static btConvexHullShape *HullFromMesh(const Model &mesh) {
+    return new btConvexHullShape(mesh.vertices.data(), static_cast<int>(mesh.vertices.size() / 3), 3 * sizeof(GLfloat));
+}
+
 btConvexHullShape *CreateConvexHullShape(const std::string &path, GLuint *display_list, vec3 *offset) {
     std::string hull_path = path.substr(0, path.size() - 4) + "hull.obj";
     char abs_path[kPathSize];
@@ -1793,12 +1810,7 @@ btConvexHullShape *CreateConvexHullShape(const std::string &path, GLuint *displa
         mesh.LoadObj(hull_path.c_str(), _MDL_SIMPLE | _MDL_CENTER);
         mesh.old_center = vec3(0.0f);
         CenterAtCOMTri(mesh);
-        btConvexHullShape *convex_hull_shape = new btConvexHullShape();
-        for (int i = 0, len = mesh.vertices.size() / 3; i < len; ++i) {
-            convex_hull_shape->addPoint(btVector3(mesh.vertices[i * 3 + 0],
-                                                  mesh.vertices[i * 3 + 1],
-                                                  mesh.vertices[i * 3 + 2]));
-        }
+        btConvexHullShape *convex_hull_shape = HullFromMesh(mesh);
         convex_hull_shape->setMargin(0.00f);
         if (offset) {
             (*offset) = mesh.old_center;
@@ -1818,47 +1830,19 @@ btConvexHullShape *CreateConvexHullShape(const std::string &path, GLuint *displa
     for (unsigned i = 0; i < faces.size(); i++) {
         faces[i] = mesh.faces[i];
     }
-    btTriangleIndexVertexArray *m_indexVertexArrays;
-    m_indexVertexArrays = new btTriangleIndexVertexArray(mesh.faces.size() / 3,
-                                                         &faces[0],
-                                                         index_stride,
-                                                         mesh.vertices.size() / 3,
-                                                         (btScalar *)&mesh.vertices[0],
-                                                         vertex_stride);
-
-    btConvexTriangleMeshShape *tmpshape = new btConvexTriangleMeshShape(m_indexVertexArrays);
-
-    btShapeHull *hull = new btShapeHull(tmpshape);
-    hull->buildHull(0.0f);
+    btTriangleIndexVertexArray arrays(static_cast<int>(faces.size() / 3), faces.data(), index_stride,
+                                      static_cast<int>(mesh.vertices.size() / 3), mesh.vertices.data(), vertex_stride);
+    btConvexTriangleMeshShape tmpshape(&arrays);
+    btShapeHull hull(&tmpshape);
+    hull.buildHull(0.0f);
     if (display_list) {
         *display_list = 0;  // (Overgrowth Online: no display lists in a core context; nothing drew them)
     }
 
-    btAlignedObjectArray<btVector3> vertices;
-    for (int i = 0; i < hull->numVertices(); i++) {
-        vertices.push_back(hull->getVertexPointer()[i]);
-    }
-
-    int sz;
-    /*btAlignedObjectArray<btVector3> planes;
-    btGeometryUtil::getPlaneEquationsFromVertices(vertices, planes);
-    sz = planes.size();
-    for (int i=0 ; i<sz ; ++i) {
-            planes[i][3] += CONVEX_DISTANCE_MARGIN;
-    }
-    vertices.clear();
-    btGeometryUtil::getVerticesFromPlaneEquations(planes, vertices);
-*/
-    sz = vertices.size();
-    btConvexHullShape *convex_hull_shape = new btConvexHullShape();
-    for (int i = 0; i < sz; ++i) {
-        convex_hull_shape->addPoint(vertices[i]);
-    }
+    const int count = hull.numVertices();
+    const btScalar *points = count ? &hull.getVertexPointer()[0][0] : nullptr;
+    auto *convex_hull_shape = new btConvexHullShape(points, count, sizeof(btVector3));
     convex_hull_shape->setMargin(0.00f);
-
-    delete tmpshape;
-    delete hull;
-
     return convex_hull_shape;
 }
 
@@ -1885,10 +1869,8 @@ void GetSimplifiedHull(const std::vector<vec3> &input, std::vector<vec3> &output
 }
 
 btConvexHullShape *CreateConvexHullShape(const std::vector<vec3> &verts) {
-    btConvexHullShape *convex_hull_shape = new btConvexHullShape();
-    for (const auto &vert : verts) {
-        convex_hull_shape->addPoint(btVector3(vert[0], vert[1], vert[2]));
-    }
+    const btScalar *points = verts.empty() ? nullptr : verts.front().entries;
+    auto *convex_hull_shape = new btConvexHullShape(points, static_cast<int>(verts.size()), sizeof(vec3));
     convex_hull_shape->setMargin(0.00f);
     return convex_hull_shape;
 }
@@ -1979,10 +1961,7 @@ btConvexHullShape &BulletWorld::GetHullShape(const std::string &path) {
     if (hsc_iter == hull_shape_cache_.end()) {
         Model mesh;
         mesh.LoadObj(path.c_str(), _MDL_SIMPLE);
-        btConvexHullShape *shape = new btConvexHullShape();
-        for (unsigned i = 0; i < mesh.vertices.size(); i += 3) {
-            shape->addPoint(btVector3(mesh.vertices[i + 0], mesh.vertices[i + 1], mesh.vertices[i + 2]));
-        }
+        btConvexHullShape *shape = HullFromMesh(mesh);
         shape->setMargin(0.00f);
         hull_shape_cache_[path] = shape;
         return *shape;
@@ -1996,11 +1975,7 @@ void BulletWorld::CreateCustomHullShape(const std::string &key, const std::vecto
     if (hsc_iter != hull_shape_cache_.end()) {
         delete hsc_iter->second;
     }
-    btConvexHullShape *shape = new btConvexHullShape();
-    for (const auto &point : points) {
-        shape->addPoint(btVector3(point[0], point[1], point[2]));
-    }
-    shape->setMargin(0.00f);
+    btConvexHullShape *shape = CreateConvexHullShape(points);
     hull_shape_cache_[key] = shape;
 }
 

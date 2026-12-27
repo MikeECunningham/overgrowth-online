@@ -101,6 +101,10 @@ public:
 	///it is true by default, because it is error-prone (setting the position of static objects wouldn't update their AABB)
 	bool m_forceUpdateAllAabbs;
 
+	// Overdone: verified sleeping scenery at the beginning of this
+	// discrete substep. Objects and broadphase proxies stay in place.
+	int m_passivePrefix;
+
 	void serializeCollisionObjects(btSerializer* serializer);
 
 	void serializeContactManifolds(btSerializer* serializer);

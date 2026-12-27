@@ -719,7 +719,7 @@ int Skeleton::Read(const std::string &path, float scale, float mass_scale, const
     if (rigging_stage == _control_joints) {
         PhysicsDispose();
         col_bullet_world.reset(new BulletWorld());
-        col_bullet_world->Init();
+        col_bullet_world->Init(false, BulletWorld::Purpose::RigQueries);
         physics_bones.resize(bones.size());
 
         has_verts_assigned.clear();

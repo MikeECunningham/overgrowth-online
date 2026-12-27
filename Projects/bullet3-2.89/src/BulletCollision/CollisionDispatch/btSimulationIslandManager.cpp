@@ -70,7 +70,9 @@ void btSimulationIslandManager::updateActivationState(btCollisionWorld* colWorld
 	int index = 0;
 	{
 		int i;
-		for (i = 0; i < colWorld->getCollisionObjectArray().size(); i++)
+		// Overdone: the verified prefix uses no union indices. The
+		// temporary companion value is discarded before the solver runs.
+		for (i = colWorld->m_passivePrefix; i < colWorld->getCollisionObjectArray().size(); i++)
 		{
 			btCollisionObject* collisionObject = colWorld->getCollisionObjectArray()[i];
 			//Adding filtering here
@@ -95,7 +97,7 @@ void btSimulationIslandManager::storeIslandActivationState(btCollisionWorld* col
 	{
 		int index = 0;
 		int i;
-		for (i = 0; i < colWorld->getCollisionObjectArray().size(); i++)
+		for (i = colWorld->m_passivePrefix; i < colWorld->getCollisionObjectArray().size(); i++)
 		{
 			btCollisionObject* collisionObject = colWorld->getCollisionObjectArray()[i];
 			if (!collisionObject->isStaticOrKinematicObject())

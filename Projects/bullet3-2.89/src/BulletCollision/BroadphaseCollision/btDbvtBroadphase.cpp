@@ -556,10 +556,10 @@ void btDbvtBroadphase::collide(btDispatcher* dispatcher)
 			btDbvt::collideTV(m_sets[0].m_root, current->aabb, collider);
 			btDbvt::collideTV(m_sets[1].m_root, current->aabb, collider);
 #endif
-			m_sets[0].remove(current->leaf);
 			ATTRIBUTE_ALIGNED16(btDbvtVolume)
 			curAabb = btDbvtVolume::FromMM(current->m_aabbMin, current->m_aabbMax);
-			current->leaf = m_sets[1].insert(curAabb, current);
+			// Overdone: keep the existing proxy leaf when the body goes to sleep.
+			m_sets[0].transferLeaf(current->leaf, m_sets[1], curAabb);
 			current->stage = STAGECOUNT;
 			current = next;
 		} while (current);

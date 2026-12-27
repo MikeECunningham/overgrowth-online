@@ -322,6 +322,8 @@ struct btDbvt
 	bool update(btDbvtNode* leaf, btDbvtVolume& volume, const btVector3& velocity);
 	bool update(btDbvtNode* leaf, btDbvtVolume& volume, btScalar margin);
 	void remove(btDbvtNode* leaf);
+	// Overdone: migrate a sleeping proxy without replacing its leaf.
+	void transferLeaf(btDbvtNode* leaf, btDbvt& destination, const btDbvtVolume& volume);
 	void write(IWriter* iwriter) const;
 	void clone(btDbvt& dest, IClone* iclone = 0) const;
 	static int maxdepth(const btDbvtNode* node);

@@ -251,7 +251,7 @@ void btDiscreteDynamicsWorld::saveKinematicState(btScalar timeStep)
 	///would like to iterate over m_nonStaticRigidBodies, but unfortunately old API allows
 	///to switch status _after_ adding kinematic objects to the world
 	///fix it for Bullet 3.x release
-	for (int i = 0; i < m_collisionObjects.size(); i++)
+	for (int i = m_passivePrefix; i < m_collisionObjects.size(); i++)
 	{
 		btCollisionObject* colObj = m_collisionObjects[i];
 		btRigidBody* body = btRigidBody::upcast(colObj);
@@ -425,6 +425,21 @@ int btDiscreteDynamicsWorld::stepSimulation(btScalar timeStep, int maxSubSteps, 
 		//clamp the number of substeps, to prevent simulation grinding spiralling down to a halt
 		int clampedSimulationSteps = (numSimulationSubSteps > maxSubSteps) ? maxSubSteps : numSimulationSubSteps;
 
+		// Overdone: verify the static prefix afresh before every step.
+		// A modified, active or kinematic body ends it immediately. This
+		// folds four full scenery walks into one on landscape maps.
+		if (clampedSimulationSteps > 0 && !m_forceUpdateAllAabbs && !m_internalPreTickCallback && !m_internalTickCallback &&
+			m_actions.size() == 0 && m_dispatchInfo.m_dispatchFunc == btDispatcherInfo::DISPATCH_DISCRETE &&
+			m_collisionObjects.size() >= 1024)
+		{
+			for (; m_passivePrefix < m_collisionObjects.size(); ++m_passivePrefix)
+			{
+				const btCollisionObject* b = m_collisionObjects[m_passivePrefix];
+				if (!b->isStaticObject() || b->isKinematicObject() || b->getActivationState() != ISLAND_SLEEPING ||
+					b->getIslandTag() != -1 || b->getCompanionId() != -2 || b->getHitFraction() != btScalar(1.))
+					break;
+			}
+		}
 		saveKinematicState(fixedTimeStep * clampedSimulationSteps);
 
 		applyGravity();
@@ -432,6 +447,7 @@ int btDiscreteDynamicsWorld::stepSimulation(btScalar timeStep, int maxSubSteps, 
 		for (int i = 0; i < clampedSimulationSteps; i++)
 		{
 			internalSingleStepSimulation(fixedTimeStep);
+			m_passivePrefix = 0;
 			synchronizeMotionStates();
 		}
 	}
@@ -751,6 +767,7 @@ void btDiscreteDynamicsWorld::calculateSimulationIslands()
 
 	//Store the island id in each body
 	getSimulationIslandManager()->storeIslandActivationState(getCollisionWorld());
+	m_passivePrefix = 0;
 }
 
 class btClosestNotMeConvexResultCallback : public btCollisionWorld::ClosestConvexResultCallback

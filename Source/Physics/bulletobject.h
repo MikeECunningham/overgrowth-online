@@ -65,6 +65,12 @@ class BulletObject {
     vec3 color;
     bool linked;
     bool keep_history;
+    // Temporary ragdoll unlinking preserves "linked". Track actual list
+    // membership separately, including a static body relinked as dynamic.
+    enum class Membership : unsigned char { Detached,
+                                            Dynamic,
+                                            Fixed };
+    Membership membership = Membership::Detached;
 
     BulletObject();
     ~BulletObject();
