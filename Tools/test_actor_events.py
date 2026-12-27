@@ -82,6 +82,11 @@ def run(folder, case, body, mind):
         # actor to get a turn, then flush through normal game teardown.
         client.bridge.wait(lambda: client.bridge.call("status", timeout=120).get("game_time", 0) > 1,
                            150, step=.2, what=case)
+    except Exception:
+        console = Path(client.dir, "console.log")
+        if console.exists():
+            print(console.read_text(errors="replace")[-1800:])
+        raise
     finally:
         client.stop()
     log = client.log()
