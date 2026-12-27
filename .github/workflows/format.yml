@@ -1,16 +1,43 @@
-name: clang-format Check
+name: Formatting
 
-on: [push, pull_request]
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  formatting-check:
-    name: Formatting Check
-    runs-on: ubuntu-latest
+  format:
+    name: Changed C and C++ lines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-    - uses: actions/checkout@v2
-    - name: Run clang-format style check for OverGrowth Source
-      uses: jidicula/clang-format-action@v4.6.2
-      with:
-        clang-format-version: '13'
-        check-path: 'Source'
-        exclude-regex: '(hpp|snprintf.c|triangle.c)'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang-format-18
+      - name: Check the patch against the project style
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # New branches and manual runs have no previous push to compare.
+          if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]] || ! git cat-file -e "$BASE^{commit}"; then
+            BASE=$(git merge-base "origin/$DEFAULT_BRANCH" HEAD)
+            if [[ "$BASE" == "$(git rev-parse HEAD)" ]]; then
+              BASE=$(git rev-parse HEAD^)
+            fi
+          fi
+          git-clang-format-18 --diff --binary clang-format-18 --style file \
+            --extensions c,cc,cpp,cxx,h,hpp "$BASE" HEAD -- Source
