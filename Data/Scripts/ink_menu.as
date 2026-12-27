@@ -335,7 +335,7 @@ class InkBar {
     IMImage@ knob;
     IMImage@ fill;
 
-    InkBar(float width, float height, int index, const string &in track = "") {
+    InkBar(float width, float height, const string &in track = "") {
         @box = IMContainer(width, height);
         box.setName("slider_container");
         const float thick = 11.0f;
@@ -356,9 +356,6 @@ class InkBar {
         knob.setClip(false);
         knob.addMouseOverBehavior(ink_text_over, "");
         box.addFloatingElement(knob, "slider_button", vec2(0.0f, (height - 39.0f) * 0.5f), 3);
-        IMMessage enter("slider_activate");
-        enter.addInt(index);
-        box.addMouseOverBehavior(IMFixedMessageOnMouseOver(enter, null, IMMessage("slider_deactivate")), "");
     }
 }
 

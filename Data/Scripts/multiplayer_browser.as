@@ -1060,13 +1060,6 @@ void Update() {
                 first_row = to;
                 BuildUI();
             }
-        } else if(message.name == "slider_activate") {
-            old_mouse_pos = imGUI.guistate.mousePosition;
-            active_slider = message.getInt(0);
-        } else if(message.name == "slider_deactivate") {
-            if(!checking_slider_movement) {
-                active_slider = -1;
-            }
         }
     }
 

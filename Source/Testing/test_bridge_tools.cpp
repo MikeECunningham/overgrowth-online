@@ -507,19 +507,25 @@ bool TestBridge::DispatchTools(const std::string& cmd, const Json::Value& req, J
             e.wheel.y = req["wheel"].asInt();
             m.events.push_back({2, e});
         }
-        if (req.isMember("click")) {  // (down and up in frames of their own: the menus look once a frame)
+        // Separate down/up calls let the test move the pointer while holding a button.
+        if (req.isMember("click") || req.isMember("down") || req.isMember("up")) {
             SDL_zero(e);
-            e.type = SDL_MOUSEBUTTONDOWN;
+            const bool release = req.isMember("up");
+            e.type = release ? SDL_MOUSEBUTTONUP : SDL_MOUSEBUTTONDOWN;
             e.button.windowID = window;
-            e.button.button = (Uint8)req["click"].asInt();
-            e.button.state = SDL_PRESSED;
+            e.button.button = (Uint8)req[release ? "up" : req.isMember("down") ? "down"
+                                                                               : "click"]
+                                  .asInt();
+            e.button.state = release ? SDL_RELEASED : SDL_PRESSED;
             e.button.clicks = 1;
             e.button.x = (int)g_test_mouse.x;
             e.button.y = (int)g_test_mouse.y;
             m.events.push_back({3, e});
-            e.type = SDL_MOUSEBUTTONUP;
-            e.button.state = SDL_RELEASED;
-            m.events.push_back({3, e});
+            if (req.isMember("click")) {
+                e.type = SDL_MOUSEBUTTONUP;
+                e.button.state = SDL_RELEASED;
+                m.events.push_back({3, e});
+            }
         }
         answer_when(TestWait::kFrames, drawn_ + 14);
     } else if (cmd == "raycast") {

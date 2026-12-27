@@ -309,23 +309,14 @@ bool UICursorVisible() {
 }
 
 void Input::SetGrabMouse(bool grab) {
-    if (grab_mouse_ == grab) return;
-    if (grab && in_focus_) {
-        grab_mouse_ = true;
-        Graphics::Instance()->SetWindowGrab(true);
-        cursor->SetVisible(false);
-        if (use_raw_input) {
-            // If we further wish to do this "correctly" we can use this hint: https://wiki.libsdl.org/SDL_HINT_MOUSE_RELATIVE_MODE_WARP
-            SDL_SetRelativeMouseMode(SDL_TRUE);
-        } else {
-            SDL_SetRelativeMouseMode(SDL_FALSE);
-        }
-    } else {
-        grab_mouse_ = false;
-        Graphics::Instance()->SetWindowGrab(false);
-        cursor->SetVisible(true);
-        SDL_SetRelativeMouseMode(SDL_FALSE);
+    grab_requested_ = grab;
+    grab = grab && in_focus_;
+    if (grab_mouse_ != grab) {
+        grab_mouse_ = grab;
+        Graphics::Instance()->SetWindowGrab(grab);
+        SDL_SetRelativeMouseMode(grab && use_raw_input ? SDL_TRUE : SDL_FALSE);
     }
+    if (cursor) cursor->SetVisible(!grab);
 }
 
 void Input::HandleEvent(const SDL_Event& event) {
@@ -340,13 +331,11 @@ void Input::HandleEvent(const SDL_Event& event) {
             switch (event.window.event) {
                 case SDL_WINDOWEVENT_FOCUS_LOST:
                     in_focus_ = false;
+                    SetGrabMouse(grab_requested_);
                     break;
                 case SDL_WINDOWEVENT_FOCUS_GAINED:
-                    if (grab_mouse_) {
-                        Graphics::Instance()->SetWindowGrab(true);
-                        cursor->SetVisible(false);
-                    }
                     in_focus_ = true;
+                    SetGrabMouse(grab_requested_);
                     break;
             }
             break;
@@ -367,7 +356,9 @@ void Input::HandleEvent(const SDL_Event& event) {
                     mouse_.pos_[0] = event.motion.x;
                     mouse_.pos_[1] = event.motion.y;
                 }
-                if (grab_mouse_ && in_focus_ && (event.motion.x < 100 || event.motion.y < 100 || event.motion.x > width - 100 || event.motion.y > height - 100)) {
+                if (grab_mouse_ && in_focus_ && SDL_GetMouseFocus() == Graphics::Instance()->sdl_window_ &&
+                    event.motion.x >= 0 && event.motion.x < width && event.motion.y >= 0 && event.motion.y < height &&
+                    (event.motion.x < 100 || event.motion.y < 100 || event.motion.x > width - 100 || event.motion.y > height - 100)) {
                     PROFILER_ZONE(g_profiler_ctx, "WarpMouse");
                     SDL_WarpMouseInWindow(Graphics::Instance()->sdl_window_, width / 2, height / 2);
                 }
@@ -798,7 +789,9 @@ Mouse& Input::getMouse() {
 }
 
 void Input::UseRawInput(bool val) {
+    if (use_raw_input == val) return;
     use_raw_input = val;
+    if (grab_mouse_) SDL_SetRelativeMouseMode(val ? SDL_TRUE : SDL_FALSE);
 }
 
 void Input::StartTextInput() {
@@ -1119,7 +1112,7 @@ void Input::SetFromConfig(const Config& config) {
     CompleteGamepadBindings("gamepad_1", bindings_);
     CompleteGamepadBindings("gamepad_2", bindings_);
     CompleteGamepadBindings("gamepad_3", bindings_);
-    use_raw_input = config["use_raw_input"].toNumber<bool>();
+    UseRawInput(config["use_raw_input"].toNumber<bool>());
     // Process hotkey bindings
     StrMap& binds = bindings_["bind"];
     for (StrMap::const_iterator iter = binds.begin(); iter != binds.end(); ++iter) {

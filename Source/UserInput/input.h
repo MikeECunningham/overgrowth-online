@@ -192,6 +192,7 @@ class Input {
 
     bool in_focus_;
     bool grab_mouse_;
+    bool grab_requested_ = false;
     bool invert_x_mouse_look_;
     bool invert_y_mouse_look_;
     bool invert_y_gamepad_look_ = false;

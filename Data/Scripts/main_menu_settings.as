@@ -76,8 +76,10 @@ void Update() {
     }
     // Do the general GUI updating
     imGUI.update();
-    if(!capture_input)
+    if(!capture_input) {
+        UpdateMovingSlider();
         UpdateController();
+    }
 }
 
 

@@ -1195,17 +1195,6 @@ void Update() {
 		else if( message.name == "remove_tooltip" ){
 			gui_elements[message.getInt(0)].RemoveTooltip();
 		}
-		else if( message.name == "slider_deactivate" ){
-			/*Print("deactivate slider check\n");*/
-			if(!checking_slider_movement){
-				active_slider = -1;
-			}
-		}
-		else if( message.name == "slider_activate" ){
-			/*Print("activate slider check\n");*/
-			old_mouse_pos = imGUI.guistate.mousePosition;
-			active_slider = message.getInt(0);
-		}
         else if( message.name == "upvote" ){
             int index = message.getInt(0);
 			ModID current_mod = current_mods[index];

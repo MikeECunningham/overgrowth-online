@@ -650,6 +650,7 @@ void LevelUpdate(int paused) {
         UpdateSettings(false);
         imGUI.update();
         if(!capture_input) {
+            UpdateMovingSlider();
             UpdateController();
             // (Overgrowth Online: B: as Esc)
             if(GetInputPressed(controller_player, "menu_back") && !ControllerBackTaken()) ReceiveMessage("open_menu");

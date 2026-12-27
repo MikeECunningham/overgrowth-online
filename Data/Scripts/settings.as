@@ -973,14 +973,11 @@ void DiscardUnsavedChanges() {
 
 void ProcessSettingsMessage(IMMessage@ message){
     if(active_rebind == -1){
-        // (Overgrowth Online: the mouse over a bar behind an open list doesn't close the list, nor
-        // does that bar move; the open list's own row closes it)
-        if(message.name == "slider_activate" && OptionMenuOpen()) return;
         string was_open;
         for(uint i = 0; i < gui_elements.size(); i++) {
             if(gui_elements[i].element_open) was_open = gui_elements[i].name;
         }
-        if(message.name != "slider_deactivate") CloseAllOptionMenus();
+        CloseAllOptionMenus();
         if(message.name == "ui_element_clicked" && was_open != "" && message.getString(0) == was_open) return;
         if( other_message !is null && other_message(message) ){
         }
@@ -1007,20 +1004,6 @@ void ProcessSettingsMessage(IMMessage@ message){
         }
         else if( message.name == "discard_unsaved_changes" ){
             DiscardUnsavedChanges();
-        }
-        else if( message.name == "slider_deactivate" ){
-            //Print("deactivate slider check\n");
-            if(!checking_slider_movement){
-                active_slider = -1;
-            }
-        }
-        else if( message.name == "slider_activate" ){
-            //Print("activate slider check\n");
-            old_mouse_pos = imGUI.guistate.mousePosition;
-            active_slider = message.getInt(0);
-        }
-        else if( message.name == "slider_move_check" ){
-            /*continues_updating_element = message.getInt(0);*/
         }
         else if( message.name == "switch_category" ){
             SwitchSettingsScreen(message.getString(0));
@@ -1193,7 +1176,6 @@ void UpdateSettings(bool auto_exit_rebind = false){
             int turn = (GetInputPressed(controller_player, "menu_next") ? 1 : 0) - (GetInputPressed(controller_player, "menu_prev") ? 1 : 0);
             if(turn != 0) TurnCategory(turn);
         }
-        UpdateMovingSlider();
         for(uint i = 0; i < gui_elements.size(); i++) {
             gui_elements[i].Update();
         }
