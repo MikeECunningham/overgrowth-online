@@ -982,7 +982,11 @@ def lobby_rules(ctx):
     message("rule locked")
     cycle("match", "rounds")
     cycle("limit", 5)
-    cycle("weapons", "none")
+    message("rule weapons")
+    assert _level_say(host, "picker", "level_specific") == "weapons"
+    message("weapon none")
+    assert _wait(lambda: _snap(host)["card"]["weapons"] == "none", 5)
+    message("rules")
     assert _snap(host)["card"]["skill"] == old["skill"] and not _snap(host)["card"]["locked"]
     check("rounds", "5 rounds", "None", ["2 players + 0 bots"])
     _panel(ctx, host, "rules", "rounds")
@@ -997,8 +1001,9 @@ def lobby_rules(ctx):
     panels("teams")
     preview = ["2 players + 1 bot", "0 players + 2 bots"]
     active = ("skill", "locked", "shuffle")
-    check("teams", "10 min", "Swords", preview, active)
-    check("guest", "10 min", "Swords", preview, inst=guest)
+    # The legacy "fixed" rule selects the dog sword on both peers.
+    check("teams", "10 min", "Dog sword", preview, active)
+    check("guest", "10 min", "Dog sword", preview, inst=guest)
 
     def pick(campaign, index):
         message("pick_open")
