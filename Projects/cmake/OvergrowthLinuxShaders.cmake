@@ -2,6 +2,9 @@
 # Keep its ABI in step with Libraries/glslang-1.4.350/include. Build separately
 # so glslang's project-wide options don't change the rest of the engine.
 include(ExternalProject)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
 
 option(BUILD_LINUX_GLSLANG "Build the Vulkan shader compiler beside the Linux executable" ON)
 set(OVERGROWTH_GLSLANG_SOURCE_DIR "" CACHE PATH "Optional local glslang 16.2.0 tree")

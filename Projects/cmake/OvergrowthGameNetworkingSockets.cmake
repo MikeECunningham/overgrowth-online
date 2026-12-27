@@ -1,6 +1,9 @@
 # The checked-in GameNetworkingSockets SDK contains Windows binaries only.
 # Build the same release from source for standalone Linux networking.
 include_guard(GLOBAL)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
 
 function(overgrowth_configure_gns)
     if(TARGET Overgrowth::GameNetworkingSockets)
@@ -105,6 +108,9 @@ function(overgrowth_configure_gns)
         target_compile_features(GameNetworkingSockets_s PRIVATE cxx_std_17)
         find_package(PkgConfig REQUIRED)
         pkg_check_modules(GNS_PROTOBUF REQUIRED IMPORTED_TARGET protobuf)
+        # GNS defines its static library in a subdirectory. Resolve this
+        # imported target in the same directory as pkg_check_modules.
+        cmake_policy(SET CMP0079 NEW)
         target_link_libraries(GameNetworkingSockets_s PRIVATE PkgConfig::GNS_PROTOBUF)
     endif()
 
