@@ -43,6 +43,35 @@ using std::min;
 
 namespace {
 const char* suffix = "_image_sample_cache";
+
+// The common weapon sharpness maps are bottom-up, uncompressed BGRA.
+// This is already the row order AssetPreload requests from stb. Read into
+// the sampler itself and only swap red and blue. Keep stb for every other
+// format, orientation, palette or missing/truncated payload.
+template <class Pixel>
+bool ReadBottomUpTga(const char* path, std::vector<Pixel>& pixels, int& width, int& height) {
+    static_assert(sizeof(Pixel) == 4, "packed RGBA");
+    const char* dot = std::strrchr(path, '.');
+    if (!dot || std::strcmp(dot, ".tga")) return false;
+    FILE* file = my_fopen(path, "rb");
+    if (!file) return false;
+    CacheFile::ScopedFileCloser close(file);
+    unsigned char h[18];
+    if (fread(h, 1, sizeof(h), file) != sizeof(h) || h[0] || h[1] || h[2] != 2 ||
+        h[16] != 32 || h[17] != 8) return false;
+    int w = h[12] | (h[13] << 8);
+    int y = h[14] | (h[15] << 8);
+    size_t count = size_t(w) * y;
+    if (count == 0 || count > 8192u * 8192u ||
+        fseek(file, 0, SEEK_END) || ftell(file) < static_cast<long>(sizeof(h) + count * 4) ||
+        fseek(file, sizeof(h), SEEK_SET)) return false;
+    pixels.resize(count);
+    if (fread(pixels.data(), 4, count, file) != count) return false;
+    for (auto& p : pixels) std::swap(p[0], p[2]);
+    width = w;
+    height = y;
+    return true;
+}
 }
 
 // The colour of a DXT1 or DXT5 file's largest picture, RGBA, rows as in the file. The game ships some
@@ -173,23 +202,19 @@ int ImageSampler::Load(const std::string& path, uint32_t load_flags) {
             return kLoadOk;
         }
 
-        int n = 0;
-        // Tell stb_image that we want 4 components (RGBA)
-        stbi_uc* data = stbi_load(abs_path, &width_, &height_, &n, 4);
-
-        // stbi will always ensure that the total output channels will match the specified (4); 'n' will contain the source images' channels
-        // So we only need to throw an error if the data doesn't exist, it's format is guaranteed
-        if (data == nullptr) {  // || n != 4
-            sub_error = 1;
-            return kLoadErrorGeneralFileError;
+        if (!ReadBottomUpTga(abs_path, pixels_, width_, height_)) {
+            int n = 0;
+            stbi_uc* data = stbi_load(abs_path, &width_, &height_, &n, 4);
+            if (!data) {
+                sub_error = 1;
+                return kLoadErrorGeneralFileError;
+            }
+            pixels_.resize(size_t(width_) * height_);
+            std::memcpy(pixels_.data(), data, pixels_.size() * 4);
+            stbi_image_free(data);
         }
 
         turned_ = true;
-        pixels_.resize(width_ * height_);
-        std::memcpy(pixels_.data(), data, width_ * height_ * 4);
-
-        stbi_image_free(data);
-
         char write_path[kPathSize];
         FormatString(write_path, kPathSize, "%s%s%s", GetWritePath(modsource).c_str(), path.c_str(), suffix);
         modsource_ = modsource;

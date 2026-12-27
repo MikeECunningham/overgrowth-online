@@ -61,9 +61,17 @@ inline int longestAxis(float x, float y) {
     return y > x ? 1 : 0;
 }
 
+// A unique tiebreak gives each tree node exactly the same triangle set
+// as a full sort, including axis-aligned walls and coincident faces.
+static auto alongAxis(int axis) {
+    return [axis](const BoundsItem& a, const BoundsItem& b) {
+        return a.bmin[axis] != b.bmin[axis] ? a.bmin[axis] < b.bmin[axis] : a.i < b.i;
+    };
+}
+
 static void subdivide(BoundsItem* items, int nitems, int imin, int imax, int trisPerChunk,
                       int& curNode, rcChunkyTriMeshNode* nodes, const int maxNodes,
-                      int& curTri, int* outTris, const int* inTris) {
+                      int& curTri, int* outTris, const int* inTris, int parentAxis = -1) {
     int inum = imax - imin;
     int icur = curNode;
 
@@ -73,7 +81,11 @@ static void subdivide(BoundsItem* items, int nitems, int imin, int imax, int tri
     rcChunkyTriMeshNode& node = nodes[curNode++];
 
     if (inum <= trisPerChunk) {
-        // Leaf
+        // The leaf is the only place the order within the partition matters.
+        // Keep the original input order for a tree consisting of just one leaf.
+        if (parentAxis >= 0) {
+            std::sort(items + imin, items + imax, alongAxis(parentAxis));
+        }
         calcExtends(items, nitems, imin, imax, node.bmin, node.bmax);
 
         // Copy triangles.
@@ -95,20 +107,13 @@ static void subdivide(BoundsItem* items, int nitems, int imin, int imax, int tri
         int axis = longestAxis(node.bmax[0] - node.bmin[0],
                                node.bmax[1] - node.bmin[1]);
 
-        if (axis == 0) {
-            // Sort along x-axis
-            std::sort(items + imin, items + imax, [](const BoundsItem& a, const BoundsItem& b) { return a.bmin[0] != b.bmin[0] ? a.bmin[0] < b.bmin[0] : a.i < b.i; });
-        } else if (axis == 1) {
-            // Sort along y-axis
-            std::sort(items + imin, items + imax, [](const BoundsItem& a, const BoundsItem& b) { return a.bmin[1] != b.bmin[1] ? a.bmin[1] < b.bmin[1] : a.i < b.i; });
-        }
-
         int isplit = imin + inum / 2;
+        std::nth_element(items + imin, items + isplit, items + imax, alongAxis(axis));
 
         // Left
-        subdivide(items, nitems, imin, isplit, trisPerChunk, curNode, nodes, maxNodes, curTri, outTris, inTris);
+        subdivide(items, nitems, imin, isplit, trisPerChunk, curNode, nodes, maxNodes, curTri, outTris, inTris, axis);
         // Right
-        subdivide(items, nitems, isplit, imax, trisPerChunk, curNode, nodes, maxNodes, curTri, outTris, inTris);
+        subdivide(items, nitems, isplit, imax, trisPerChunk, curNode, nodes, maxNodes, curTri, outTris, inTris, axis);
 
         int iescape = curNode - icur;
         // Negative index means escape.
