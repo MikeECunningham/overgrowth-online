@@ -92,11 +92,11 @@ float HudSafeRounding(const vec2 &in a, const vec2 &in b, float rounding) {
 }
 
 void HudRectFilled(const vec2 &in a, const vec2 &in b, uint col, float rounding = 0.0f) {
-    ImDrawList_AddRectFilled(a, b, col, HudSafeRounding(a, b, rounding));
+    ImDrawList_AddRectFilled(hud_origin + a, hud_origin + b, col, HudSafeRounding(a, b, rounding));
 }
 
 void HudRect(const vec2 &in a, const vec2 &in b, uint col, float rounding = 0.0f) {
-    ImDrawList_AddRect(a, b, col, HudSafeRounding(a, b, rounding));
+    ImDrawList_AddRect(hud_origin + a, hud_origin + b, col, HudSafeRounding(a, b, rounding));
 }
 
 uint HudCol(const vec3 &in c, float a) {
@@ -125,15 +125,25 @@ float hud_aspect = 1.0f;
 float hud_w = 1.0f;
 float hud_h = 1.0f;
 
+// All drawing and projections below use pixels relative to one view.
+// The art and text layers translate them to the window at the last step.
+uint hud_view = 0;
+vec2 hud_origin(0.0f);
+float hud_size_height = 1.0f;
+
 void HudSetUpCamera() {
-    hud_w = float(GetScreenWidth());
-    hud_h = float(GetScreenHeight());
+    vec4 viewport = GetLocalViewport(hud_view);
+    hud_origin = vec2(viewport.x * GetScreenWidth(), viewport.y * GetScreenHeight());
+    hud_w = viewport.z * GetScreenWidth();
+    hud_h = viewport.a * GetScreenHeight();
+    // Wide stacked views have room for more legible panels than a quarter screen.
+    hud_size_height = hud_h * (viewport.z > viewport.a ? 1.45f : viewport.z < 1.0f ? 1.22f : 1.0f);
     hud_aspect = hud_w / max(1.0f, hud_h);
-    hud_cam_pos = camera.GetPos();
-    hud_cam_fwd = normalize(camera.GetFacing());
-    hud_cam_right = normalize(cross(hud_cam_fwd, camera.GetUpVector()));
+    hud_cam_pos = GetLocalCamera(hud_view).GetPos();
+    hud_cam_fwd = normalize(GetLocalCamera(hud_view).GetFacing());
+    hud_cam_right = normalize(cross(hud_cam_fwd, GetLocalCamera(hud_view).GetUpVector()));
     hud_cam_up = cross(hud_cam_right, hud_cam_fwd);
-    float h_rad = camera.GetFOV() * 0.0174533f;
+    float h_rad = GetLocalCamera(hud_view).GetFOV() * 0.0174533f;
     float v_rad = max(2.0f * atan(tan(h_rad * 0.5f) / hud_aspect), h_rad / (4.0f / 3.0f));
     hud_tan_v = tan(v_rad * 0.5f);
 }
@@ -153,6 +163,16 @@ bool HudProject(const vec3 &in p, vec2 &out s) {
 }
 
 int HudPlayerId() {
+    if(GetLocalViewCount() > 1) {
+        for(int i = 0, len = GetNumCharacters(); i < len; ++i) {
+            MovementObject@ fighter = ReadCharacter(i);
+            if(fighter.controlled && !fighter.remote && fighter.controller_id == int(hud_view)) {
+                return fighter.GetID();
+            }
+        }
+        return -1;
+    }
+
     if(MPOnline()) {
         // online other players' characters are controlled too
         return mp_me != -1 && MovementObjectExists(mp_me) ? mp_me : -1;
@@ -222,8 +242,6 @@ class HudChar {
 array<HudChar@> hud_now;
 array<vec3> hud_now_pos;
 HudChar@ hud_me;
-int hud_looked_as = -2;       // whose teams the records know
-float hud_looked_opacity = -1.0f;
 
 void HudLookAgain(HudChar@ rec, MovementObject@ char, MovementObject@ player) {
     rec.look_next = the_time + 0.2f + 0.01f * (rec.id % 10);
@@ -271,12 +289,26 @@ class HudFeedLine {
     int count = 1;            // the same line again soon after: "x2"
 }
 
-array<HudChar@> hud_chars;
-array<HudNumber@> hud_numbers;
-array<HudFeedLine@> hud_feed_lines;
-float hud_dealt = 0.0f;
-float hud_taken = 0.0f;
-int hud_kos = 0;
+// The most recent hit, occlusion, team colors, and feed belong to the
+// viewer. Reuse scratch arrays for this frame but never a sibling's history.
+class HudHistory {
+    int looked_as = -2;
+    float looked_opacity = -1.0f;
+    array<HudChar@> chars;
+    array<HudNumber@> numbers;
+    array<HudFeedLine@> feed_lines;
+    float dealt = 0.0f;
+    float taken = 0.0f;
+    int kos = 0;
+}
+
+array<HudHistory> hud_histories;
+HudHistory@ hud_history;
+
+void HudSelectView(uint index) {
+    hud_view = index;
+    @hud_history = hud_histories[index];
+}
 
 // (Overgrowth Online: HudTrack asks in the characters' order, and the records are in it too:
 // the record after the last one found is usually the one; a search otherwise)
@@ -285,14 +317,14 @@ uint hud_cursor = 0;
 HudChar@ HudCharFor(MovementObject@ char) {
     int id = char.GetID();
 
-    if(hud_cursor < hud_chars.length() && hud_chars[hud_cursor].id == id) {
-        return hud_chars[hud_cursor++];
+    if(hud_cursor < hud_history.chars.length() && hud_history.chars[hud_cursor].id == id) {
+        return hud_history.chars[hud_cursor++];
     }
 
-    for(uint i = 0; i < hud_chars.length(); ++i) {
-        if(hud_chars[i].id == id) {
+    for(uint i = 0; i < hud_history.chars.length(); ++i) {
+        if(hud_history.chars[i].id == id) {
             hud_cursor = i + 1;
-            return hud_chars[i];
+            return hud_history.chars[i];
         }
     }
 
@@ -301,7 +333,7 @@ HudChar@ HudCharFor(MovementObject@ char) {
     rec.temp = char.GetFloatVar("temp_health");
     rec.blood = char.GetFloatVar("blood_health");
     rec.ko = char.GetIntVar("knocked_out");
-    hud_chars.insertLast(rec);
+    hud_history.chars.insertLast(rec);
     return rec;
 }
 
@@ -352,8 +384,8 @@ void HudAddNumber(MovementObject@ victim, float value, const string &in text, co
     vec3 head = victim.rigged_object().GetAvgIKChainPos("head") + vec3(0.0f, 0.6f, 0.0f);
 
     // A quick string of hits reads as one number
-    for(uint i = 0; i < hud_numbers.length(); ++i) {
-        HudNumber@ n = hud_numbers[i];
+    for(uint i = 0; i < hud_history.numbers.length(); ++i) {
+        HudNumber@ n = hud_history.numbers[i];
 
         if(n.victim == id && n.text == "" && text == "" && the_time - n.t0 < 0.35f) {
             n.value += value;
@@ -371,7 +403,7 @@ void HudAddNumber(MovementObject@ victim, float value, const string &in text, co
     n.text = text;
     n.color = color;
     n.t0 = the_time;
-    hud_numbers.insertLast(n);
+    hud_history.numbers.insertLast(n);
 }
 
 bool HudSameWho(HudFeedWho@ x, HudFeedWho@ y) {
@@ -393,8 +425,8 @@ void HudAddEvent(int attacker, int glyph, int victim, MovementObject@ player, in
 
     // The same thing again soon after (a big fight): one line, counted
     if(!line.mine) {
-        for(uint i = 0; i < hud_feed_lines.length(); ++i) {
-            HudFeedLine@ l = hud_feed_lines[i];
+        for(uint i = 0; i < hud_history.feed_lines.length(); ++i) {
+            HudFeedLine@ l = hud_history.feed_lines[i];
 
             if(!l.mine && l.glyph == glyph && HudSameWho(l.a, line.a) && HudSameWho(l.b, line.b) && the_time - l.t0 < 3.0f) {
                 ++l.count;
@@ -404,10 +436,10 @@ void HudAddEvent(int attacker, int glyph, int victim, MovementObject@ player, in
         }
     }
 
-    hud_feed_lines.insertLast(line);
+    hud_history.feed_lines.insertLast(line);
 
-    while(hud_feed_lines.length() > 5) {
-        hud_feed_lines.removeAt(0);
+    while(hud_history.feed_lines.length() > 5) {
+        hud_history.feed_lines.removeAt(0);
     }
 }
 
@@ -437,28 +469,31 @@ void HudFeedReceive(const string &in message) {
         return;
     }
 
-    int player_id = HudPlayerId();
-    MovementObject@ player = null;
-
-    if(player_id != -1 && MovementObjectExists(player_id)) {
-        @player = ReadCharacterID(player_id);
+    hud_histories.resize(GetLocalViewCount());
+    for(uint i = 0; i < hud_histories.length(); ++i) {
+        HudSelectView(i);
+        int player_id = HudPlayerId();
+        MovementObject@ player = null;
+        if(player_id != -1 && MovementObjectExists(player_id)) {
+            @player = ReadCharacterID(player_id);
+        }
+        HudAddEvent(MPId(t[2]), kGlyphRevive, MPId(t[3]), player, player_id);
     }
-
-    HudAddEvent(MPId(t[2]), kGlyphRevive, MPId(t[3]), player, player_id);
+    HudSelectView(0);
 }
 
 void HudTrack(MovementObject@ player, int player_id) {
-    for(uint i = 0; i < hud_chars.length(); ++i) {
-        hud_chars[i].seen = false;
+    for(uint i = 0; i < hud_history.chars.length(); ++i) {
+        hud_history.chars[i].seen = false;
     }
     hud_cursor = 0;
     @hud_me = null;
     int count = GetNumCharacters();
     hud_now.resize(count);
     hud_now_pos.resize(count);
-    bool all = hud_looked_as != player_id || hud_looked_opacity != hud_opacity;
-    hud_looked_as = player_id;
-    hud_looked_opacity = hud_opacity;
+    bool all = hud_history.looked_as != player_id || hud_history.looked_opacity != hud_opacity;
+    hud_history.looked_as = player_id;
+    hud_history.looked_opacity = hud_opacity;
 
     for(int i = 0; i < count; ++i) {
         MovementObject@ char = ReadCharacter(i);
@@ -511,11 +546,11 @@ void HudTrack(MovementObject@ player, int player_id) {
             rec.hit_time = the_time;
 
             if(attacker == player_id && player_id != -1) {
-                hud_dealt += value;
+                hud_history.dealt += value;
             }
 
             if(char.GetID() == player_id) {
-                hud_taken += value;
+                hud_history.taken += value;
             }
 
             if(hud_dmg && char.GetID() != player_id && (hud_dmg_all || (attacker == player_id && player_id != -1))) {
@@ -528,7 +563,7 @@ void HudTrack(MovementObject@ player, int player_id) {
             int killer = the_time - rec.hit_time < 5.0f ? rec.hitter : -1;
 
             if(killer == player_id && player_id != -1) {
-                ++hud_kos;
+                ++hud_history.kos;
             }
 
             if(hud_feed) {
@@ -548,21 +583,21 @@ void HudTrack(MovementObject@ player, int player_id) {
 
 // Gone characters: forget them
 void HudForgetGone() {
-    for(int i = int(hud_chars.length()) - 1; i >= 0; --i) {
-        if(!hud_chars[i].seen) {
-            hud_chars.removeAt(i);
+    for(int i = int(hud_history.chars.length()) - 1; i >= 0; --i) {
+        if(!hud_history.chars[i].seen) {
+            hud_history.chars.removeAt(i);
         }
     }
 }
 
 // ---- online: one set of names ------------------------------------------------------
 void HudDrawNumbers() {
-    for(int i = int(hud_numbers.length()) - 1; i >= 0; --i) {
-        HudNumber@ n = hud_numbers[i];
+    for(int i = int(hud_history.numbers.length()) - 1; i >= 0; --i) {
+        HudNumber@ n = hud_history.numbers[i];
         float age = the_time - n.t0;
 
         if(age > 1.3f) {
-            hud_numbers.removeAt(i);
+            hud_history.numbers.removeAt(i);
             continue;
         }
 
@@ -915,10 +950,21 @@ void HudDraw() {
         return;
     }
 
-    HudSetUpCamera();
     HudArtLoad();
     hud_dt = max(0.0f, min(0.1f, the_time - hud_drawn_at));
     hud_drawn_at = the_time;
+    hud_histories.resize(GetLocalViewCount());
+    HudLayerBegin();
+    for(uint i = 0; i < hud_histories.length(); ++i) {
+        HudSelectView(i);
+        HudDrawView();
+    }
+    HudSelectView(0);
+    HudLayerEnd();
+}
+
+void HudDrawView() {
+    HudSetUpCamera();
     int player_id = HudPlayerId();
     MovementObject@ player = null;
 
@@ -931,16 +977,13 @@ void HudDraw() {
     bool note = ui_time < camera_note_until && cine <= 0.0f;
 
     if(!hud_on && cine <= 0.0f && !note) {
-        HudLayerHide();
         return;
     }
 
-    HudLayerBegin();
-
-    ImGui_SetNextWindowPos(vec2(0.0f, 0.0f), ImGuiSetCond_Always);
+    ImGui_SetNextWindowPos(hud_origin, ImGuiSetCond_Always);
     ImGui_SetNextWindowSize(vec2(hud_w, hud_h), ImGuiSetCond_Always);
     ImGui_PushStyleColor(ImGuiCol_WindowBg, vec4(0.0f, 0.0f, 0.0f, 0.0f));
-    ImGui_Begin("gameplay_hud", ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+    ImGui_Begin("gameplay_hud" + hud_view, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoBringToFrontOnFocus);
 
@@ -1001,5 +1044,4 @@ void HudDraw() {
 
     ImGui_End();
     ImGui_PopStyleColor();
-    HudLayerEnd();
 }

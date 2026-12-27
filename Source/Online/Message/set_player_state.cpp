@@ -28,6 +28,8 @@
 namespace OnlineMessages {
 SetPlayerState::SetPlayerState(PlayerID player_id, const PlayerState* player_state) : OnlineMessageBase(OnlineMessageCategory::LEVEL_TRANSIENT),
                                                                                       player_id(player_id) {
+    local_index = player_state->local_index;
+    leader = player_state->Owner(player_id);
     object_id = Online::Instance()->GetOriginalID(player_state->object_id);
     playername = player_state->playername;
     ping = player_state->ping;
@@ -43,6 +45,10 @@ binn* SetPlayerState::Serialize(void* object) {
     binn_object_set_std_string(l, "playername", t->playername);
     binn_object_set_uint16(l, "ping", t->ping);
     binn_object_set_uint8(l, "player_id", t->player_id);
+    if (t->local_index) {
+        binn_object_set_uint8(l, "leader", t->leader);
+        binn_object_set_uint8(l, "seat", t->local_index);
+    }
     binn_object_set_int32(l, "camera_id", t->camera_id);
     binn_object_set_int32(l, "controller_id", t->controller_id);
 
@@ -56,6 +62,8 @@ void SetPlayerState::Deserialize(void* object, binn* l) {
     binn_object_get_std_string(l, "playername", &t->playername);
     binn_object_get_uint16(l, "ping", &t->ping);
     binn_object_get_uint8(l, "player_id", &t->player_id);
+    binn_object_get_uint8(l, "leader", &t->leader);
+    binn_object_get_uint8(l, "seat", &t->local_index);
     binn_object_get_int32(l, "camera_id", &t->camera_id);
     binn_object_get_int32(l, "controller_id", &t->controller_id);
 }
@@ -69,7 +77,11 @@ void SetPlayerState::Execute(const OnlineMessageRef& ref, void* object, PeerID f
         t->camera_id = 0;
     }
 
+    if (t->local_index && (t->local_index >= kLocalPlayers || !t->leader || t->player_id < kFirstGuestSeat ||
+                           t->player_id == (PlayerID)-1 || (t->leader >= kFirstGuestSeat && t->leader != (PlayerID)-1))) return;
     PlayerState new_player_state;
+    new_player_state.local_index = t->local_index;
+    new_player_state.leader = t->leader;
     new_player_state.object_id = object_id;
     new_player_state.playername = t->playername;
     new_player_state.ping = t->ping;

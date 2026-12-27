@@ -72,7 +72,17 @@ enum class MultiplayerMode : uint8_t {
     AwaitingShutdown,
 };
 
+// A transport connection and a controller seat are different identities. The
+// first player on each machine retains its original peer ID, including host 255.
+// Reserve the high range for the (at most seven) extra seats in an eight-player camp.
+constexpr PlayerID kFirstGuestSeat = 240;
+constexpr uint8_t kLocalPlayers = 4;
+
 struct PlayerState {
+    uint8_t local_index = 0;
+    PlayerID leader = 0;
+    PlayerID Owner(PlayerID id) const { return local_index ? leader : id; }
+
     std::string playername = "UNKNOWN";
     ObjectID object_id = 1;
     uint16_t ping = 0;

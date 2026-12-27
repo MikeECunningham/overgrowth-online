@@ -216,6 +216,11 @@ void Input::CloseJoystick(int instance_id) {
         Gamepad::Close(js->pad);
         SDL_JoystickClose(joystick);
         open_joysticks_.erase(iter);
+        if (leader_pad_ == instance_id) leader_pad_ = -1;
+        for (auto& pad : party_pads_) {
+            if (pad == instance_id) pad = -1;
+        }
+        pads_changed_ = true;
     }
 }
 
@@ -455,7 +460,7 @@ void Input::HandleEvent(const SDL_Event& event) {
                                 break;
                         }
                         joystick_sequence_id += moved;
-                        if (moved && in_focus_) {  // (a stick that rests a little off its middle isn't the player's)
+                        if (moved && in_focus_ && !IsPartyPad(sdl_joy->which)) {  // (a stick that rests a little off its middle isn't the player's)
                             last_controller_event_time = (float)event.common.timestamp;
                             last_joystick = sdl_joy->which;
                         }
@@ -467,11 +472,12 @@ void Input::HandleEvent(const SDL_Event& event) {
         }
         case SDL_JOYBUTTONDOWN:
         case SDL_JOYBUTTONUP: {
-            if (in_focus_) {
+            const SDL_JoyButtonEvent* button = &event.jbutton;
+            if (in_focus_ && button->state == SDL_PRESSED && PairPad(button->which)) break;
+            if (in_focus_ && !IsPartyPad(button->which)) {
                 last_controller_event_time = (float)event.common.timestamp;
+                last_joystick = button->which;
             }
-            SDL_JoyButtonEvent* button = (SDL_JoyButtonEvent*)&event.jbutton;
-            last_joystick = button->which;
             JoystickMap::iterator iter = open_joysticks_.find(button->which);
             if (iter != open_joysticks_.end()) {
                 // TODO: Replace for-loop with constant-time lookup?
@@ -486,11 +492,11 @@ void Input::HandleEvent(const SDL_Event& event) {
             break;
         }
         case SDL_JOYHATMOTION: {
-            if (in_focus_) {
+            const SDL_JoyHatEvent* hat = &event.jhat;
+            if (in_focus_ && !IsPartyPad(hat->which)) {
                 last_controller_event_time = (float)event.common.timestamp;
+                last_joystick = hat->which;
             }
-            SDL_JoyHatEvent* hat = (SDL_JoyHatEvent*)&event.jhat;
-            last_joystick = hat->which;
             JoystickMap::iterator iter = open_joysticks_.find(hat->which);
             if (iter != open_joysticks_.end()) {
                 // TODO: Replace for-loop with constant-time lookup?
@@ -546,6 +552,7 @@ void Input::HandleEvent(const SDL_Event& event) {
         case SDL_JOYDEVICEADDED:
             LOGI << "Added device:" << event.jdevice.which << std::endl;
             OpenJoystick(event.jdevice.which);
+            pads_changed_ = true;
             PrintControllers(open_joysticks_);
             SetUpForXPlayers(num_players_);
             ProcessBindings();
@@ -681,7 +688,7 @@ void Input::ProcessController(int controller_id, float timestep) {
     // (disregarding sensitivity settings), controller input is accepted until
     // any mouse/keyboard bind is pressed.
     // This is to avoid misconfigured deadzone settings to spook around
-    if (!use_controller_input_) {
+    if (controller_id == 0 && !use_controller_input_) {
         bool run = true;
         for (JoystickMap::iterator iter = open_joysticks_.begin(); run && iter != open_joysticks_.end(); ++iter) {
             const RC_JoystickStruct js = iter->second;
@@ -712,7 +719,7 @@ void Input::ProcessController(int controller_id, float timestep) {
         }
         it = held ? std::next(it) : swallowed.erase(it);
     }
-    if (allow_controller_input_ && use_controller_input_) {
+    if (allow_controller_input_ && (controller_id != 0 || use_controller_input_)) {
         for (auto& open_joystick : open_joysticks_) {
             const RC_JoystickStruct js = open_joystick.second;
             if (js.GetConst().player_input != controller_id) {
@@ -981,51 +988,75 @@ void Input::UpdateKeyboardFocus() {
 }
 
 void Input::SetUpForXPlayers(unsigned num_players) {
-    if (num_players_ != num_players) {
+    if (num_players_ != num_players || pads_changed_) {
+        pads_changed_ = false;
         num_players_ = num_players;
         // Setup the enabled number of local controllers to match local player count.
         for (unsigned i = 0; i < 4; i++) {
             player_inputs_[i].enabled = (i < std::max(1u, num_players));  // (Overgrowth Online: the first one always, the menus after a level need it)
         }
 
-        if (num_players <= 1) {
-            for (auto& open_joystick : open_joysticks_) {
-                RC_JoystickStruct js = open_joystick.second;
-                js->player_input = 0;
-                std::map<std::string, float>::iterator buttons_iter = js->joystick.buttons_down_.begin();
-                for (; buttons_iter != js->joystick.buttons_down_.end(); ++buttons_iter) {
-                    buttons_iter->second = 0.0f;
-                }
+        int next = open_joysticks_.size() < num_players ? 1 : 0;
+        for (auto& device : open_joysticks_) {
+            auto js = device.second;
+            int index = 0;
+            if (!party_pads_.empty()) {
+                const auto it = std::find(party_pads_.begin(), party_pads_.end(), device.first);
+                if (it != party_pads_.end()) index = int(it - party_pads_.begin()) + 1;
+            } else if (num_players >= 2 && next < 4) {
+                index = next++;
             }
-        }
-        int num_joysticks = open_joysticks_.size();
-        if (num_players >= 2) {
-            if (num_joysticks < (int)num_players) {
-                int index = 1;
-                for (auto& open_joystick : open_joysticks_) {
-                    RC_JoystickStruct js = open_joystick.second;
-                    js->player_input = index;
-                    ++index;
-                    std::map<std::string, float>::iterator buttons_iter = js->joystick.buttons_down_.begin();
-                    for (; buttons_iter != js->joystick.buttons_down_.end(); ++buttons_iter) {
-                        buttons_iter->second = 0.0f;
-                    }
-                }
-            } else {
-                int index = 0;
-                for (auto& open_joystick : open_joysticks_) {
-                    RC_JoystickStruct js = open_joystick.second;
-                    js->player_input = index;
-                    ++index;
-                    std::map<std::string, float>::iterator buttons_iter = js->joystick.buttons_down_.begin();
-                    for (; buttons_iter != js->joystick.buttons_down_.end(); ++buttons_iter) {
-                        buttons_iter->second = 0.0f;
-                    }
-                }
+            if (js->player_input != index) {
+                js->player_input = index;
+                js->joystick.buttons_down_.clear();
+                js->joystick.button_input_buffer_count = 0;
             }
         }
         ProcessBindings();
     }
+}
+
+bool Input::IsPartyPad(int id) const {
+    return std::find(party_pads_.begin(), party_pads_.end(), id) != party_pads_.end();
+}
+
+void Input::BeginPairing() {
+    if (party_pads_.empty()) leader_pad_ = UsingController() ? last_joystick : -1;
+    pairing_ = true;
+}
+
+void Input::CancelPairing() {
+    pairing_ = false;
+}
+
+bool Input::PairPad(int id) {
+    if (id == leader_pad_ || IsPartyPad(id) || !open_joysticks_.count(id)) return false;
+    const auto vacant = std::find(party_pads_.begin(), party_pads_.end(), -1);
+    if (vacant != party_pads_.end()) {
+        *vacant = id;  // a disconnected seat keeps its character
+    } else if (pairing_ && party_pads_.size() < 3) {
+        party_pads_.push_back(id);
+    } else {
+        return false;
+    }
+    pairing_ = false;
+    pads_changed_ = true;
+    SetUpForXPlayers(num_players_);
+    return true;
+}
+
+void Input::TrimParty(unsigned seats) {
+    if (!seats || seats >= PartySize()) return;
+    for (unsigned i = seats; i < PartySize(); ++i) player_inputs_[i].key_down.clear();
+    party_pads_.resize(seats - 1);
+    pads_changed_ = true;
+    SetUpForXPlayers(seats);
+}
+
+void Input::ClearParty() {
+    CancelPairing();
+    leader_pad_ = -1;
+    TrimParty(1);
 }
 
 void Input::RequestQuit() {
@@ -1121,7 +1152,8 @@ void Input::ClearQuitRequested() {
 }
 
 int Input::PlayerOpenedMenu() {
-    for (size_t i = 0; i < player_inputs_.size(); ++i) {
+    const size_t count = party_pads_.empty() ? player_inputs_.size() : 1;
+    for (size_t i = 0; i < count; ++i) {
         if (player_inputs_[i].key_down["quit"].count == 1) {
             return i;
         }
@@ -1134,7 +1166,22 @@ void Input::AllowControllerInput(bool allow) {
     allow_controller_input_ = allow;
 }
 
+void Input::FreeRemotePlayerInput(int id) {
+    auto* input = GetController(id);
+    if (input && id >= 4 && input->remote_controlled) {
+        input->enabled = false;
+        input->key_down.clear();
+    }
+}
+
 int Input::AllocateRemotePlayerInput() {
+    for (size_t i = 4; i < player_inputs_.size(); ++i) {
+        auto& input = player_inputs_[i];
+        if (input.remote_controlled && !input.enabled) {
+            input.enabled = true;
+            return int(i);
+        }
+    }
     int index = player_inputs_.size();
     player_inputs_.push_back(PlayerInput());
     player_inputs_[index].remote_controlled = true;

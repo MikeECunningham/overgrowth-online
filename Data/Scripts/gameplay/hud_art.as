@@ -53,7 +53,7 @@ float hud_dt = 0.0f;
 float hud_drawn_at = 0.0f;
 
 float HudU() {
-    return hud_scale * hud_part * hud_h / 1080.0f;
+    return hud_scale * hud_part * hud_size_height / 1080.0f;
 }
 
 vec3 HudMix(const vec3 &in a, const vec3 &in b, float t) {
@@ -65,7 +65,7 @@ vec3 HudMix(const vec3 &in a, const vec3 &in b, float t) {
 void HudPic(int art, const vec2 &in c, float size, uint color, const vec2 &in up = vec2(0.0f, -1.0f)) {
     vec2 v = up * (size * 0.5f);
     vec2 h(-v.y, v.x);
-    ImDrawList_AddImageQuad(hud_art[art], c + v - h, c + v + h, c - v + h, c - v - h,
+    ImDrawList_AddImageQuad(hud_art[art], hud_origin + c + v - h, hud_origin + c + v + h, hud_origin + c - v + h, hud_origin + c - v - h,
         vec2(0.0f, 0.0f), vec2(1.0f, 0.0f), vec2(1.0f, 1.0f), vec2(0.0f, 1.0f), color);
 }
 
@@ -122,9 +122,9 @@ void HudSlab(const vec2 &in at, float w, float h, float lean, float from, float 
     vec2 a = at + vec2(w * from + lean, 0.0f), b = at + vec2(w * to + lean, 0.0f);
     vec2 c = at + vec2(w * to, h), d = at + vec2(w * from, h);
     if(rough) {
-        ImDrawList_AddImageQuad(hud_art[kArtBar], a, b, c, d, vec2(from, 0.0f), vec2(to, 0.0f), vec2(to, 1.0f), vec2(from, 1.0f), color);
+        ImDrawList_AddImageQuad(hud_art[kArtBar], hud_origin + a, hud_origin + b, hud_origin + c, hud_origin + d, vec2(from, 0.0f), vec2(to, 0.0f), vec2(to, 1.0f), vec2(from, 1.0f), color);
     } else {
-        ImDrawList_AddQuadFilled(a, b, c, d, color);
+        ImDrawList_AddQuadFilled(hud_origin + a, hud_origin + b, hud_origin + c, hud_origin + d, color);
     }
 }
 
@@ -140,7 +140,7 @@ void HudHealthBar(const vec2 &in at, float w, float h, float lean, float value, 
         HudSlab(at, w, h, lean, cap, 1.0f, HudCol(vec3(0.30f, 0.08f, 0.05f), 0.85f * a), big);
         if(big) {
             for(float x = w * cap + h * 0.5f; x < w; x += h * 0.5f) {
-                ImDrawList_AddLine(at + vec2(x + lean, 0.0f), at + vec2(x - h * 0.35f, h), HudCol(kArtInk, 0.65f * a), max(1.0f, h * 0.09f));
+                ImDrawList_AddLine(hud_origin + at + vec2(x + lean, 0.0f), hud_origin + at + vec2(x - h * 0.35f, h), HudCol(kArtInk, 0.65f * a), max(1.0f, h * 0.09f));
             }
         }
     }
@@ -153,7 +153,7 @@ void HudHealthBar(const vec2 &in at, float w, float h, float lean, float value, 
     if(big) {
         for(int q = 1; q < 4; ++q) {
             float x = w * 0.25f * q;
-            ImDrawList_AddLine(at + vec2(x + lean, 0.0f), at + vec2(x, h), HudCol(kArtInk, 0.6f * a), max(1.0f, h * 0.09f));
+            ImDrawList_AddLine(hud_origin + at + vec2(x + lean, 0.0f), hud_origin + at + vec2(x, h), HudCol(kArtInk, 0.6f * a), max(1.0f, h * 0.09f));
         }
     }
 }
@@ -181,7 +181,7 @@ const float kPanelBar = 300.0f;
 
 // How far up the panel reaches, in screen pixels (what stands above it: the tally, the cheats)
 float HudPanelTop() {
-    return hud_h - (kPanelEdge + 104.0f) * hud_scale * hud_panel_size * hud_h / 1080.0f;
+    return hud_h - (kPanelEdge + 104.0f) * hud_scale * hud_panel_size * hud_size_height / 1080.0f;
 }
 
 void HudDrawPlayer(MovementObject@ player, HudGauge@ g) {
@@ -246,8 +246,8 @@ void HudDrawPlayer(MovementObject@ player, HudGauge@ g) {
     }
 
     // This level's tally, on top
-    if(hud_dealt > 0.0f || hud_taken > 0.0f || hud_kos > 0) {
-        string tally = "Dealt " + int(hud_dealt + 0.5f) + "    Taken " + int(hud_taken + 0.5f) + "    KOs " + hud_kos;
+    if(hud_history.dealt > 0.0f || hud_history.taken > 0.0f || hud_history.kos > 0) {
+        string tally = "Dealt " + int(hud_history.dealt + 0.5f) + "    Taken " + int(hud_history.taken + 0.5f) + "    KOs " + hud_history.kos;
         float lh = HudLineHeight(kHudFontSmall);
         vec2 at((kPanelEdge + 6.0f) * u, HudPanelTop() - lh - 4.0f * u);
         vec2 size = HudText("tally", tally, kHudFontSmall, at, kHudLeft, vec4(kArtBone * 0.92f, 0.95f * hud_opacity));
@@ -386,16 +386,18 @@ float HudMapRadius() {
 
 void HudDrawMinimap(MovementObject@ player, int player_id) {
     float u = HudU(), r = HudMapRadius();
-    vec2 c(hud_w - r - 22.0f * u, r + 22.0f * u);
+    // The shared round strip straddles the top corners of the two left views.
+    float edge = r + 22.0f * u;
+    vec2 c(hud_w - edge, hud_histories.length() > 2 ? hud_h - edge : edge);
     vec3 origin = player !is null ? player.position : hud_cam_pos;
-    vec3 fwd = hud_map_rotate ? camera.GetFlatFacing() : vec3(0.0f, 0.0f, -1.0f);
+    vec3 fwd = hud_map_rotate ? GetLocalCamera(hud_view).GetFlatFacing() : vec3(0.0f, 0.0f, -1.0f);
     fwd = length_squared(fwd) < 0.01f ? vec3(0.0f, 0.0f, -1.0f) : normalize(fwd);
     vec3 right(-fwd.z, 0.0f, fwd.x);
     float reach = r * 0.90f, scale = reach / hud_map_range;
     float dot_size = max(0.8f, min(1.5f, r / (75.0f * u))) * u;
 
     HudPic(kArtDisc, c, r * 2.0f, HudCol(kArtInk, 0.66f));
-    ImDrawList_AddCircle(c, reach * 0.5f, HudCol(kArtBone, 0.13f), 40, max(1.0f, u));
+    ImDrawList_AddCircle(hud_origin + c, reach * 0.5f, HudCol(kArtBone, 0.13f), 40, max(1.0f, u));
     HudPic(kArtRing, c, r * 2.06f, HudCol(kArtBone, 0.85f));
 
     // North: a notch on the ring
@@ -423,10 +425,10 @@ void HudDrawMinimap(MovementObject@ player, int player_id) {
             if(length(m) > hud_map_range) continue;
             vec2 p = c + m * scale;
             if(pass == 0) {
-                ImDrawList_AddCircleFilled(p, 2.0f * dot_size, down, 8);
+                ImDrawList_AddCircleFilled(hud_origin + p, 2.0f * dot_size, down, 8);
             } else {
-                ImDrawList_AddCircleFilled(p, 5.0f * dot_size, rim, 14);
-                ImDrawList_AddCircleFilled(p, 3.7f * dot_size, rec.dot, 12);
+                ImDrawList_AddCircleFilled(hud_origin + p, 5.0f * dot_size, rim, 14);
+                ImDrawList_AddCircleFilled(hud_origin + p, 3.7f * dot_size, rec.dot, 12);
             }
         }
     }
@@ -443,13 +445,13 @@ void HudDrawMinimap(MovementObject@ player, int player_id) {
             vec3 rel = ReadCharacterID(hud_obj_targets[i]).position - origin;
             vec2 m(dot(rel, right), -dot(rel, fwd));
             if(length(m) < hud_map_range) {
-                ImDrawList_AddCircle(c + m * scale, 7.0f * dot_size, HudCol(kArtOchre, 0.95f), 16, 1.5f * dot_size);
+                ImDrawList_AddCircle(hud_origin + c + m * scale, 7.0f * dot_size, HudCol(kArtOchre, 0.95f), 16, 1.5f * dot_size);
             }
         }
     }
 
     // You, in the middle: where you go, else where the camera looks
-    vec3 face = camera.GetFlatFacing();
+    vec3 face = GetLocalCamera(hud_view).GetFlatFacing();
     if(player !is null && length_squared(vec3(player.velocity.x, 0.0f, player.velocity.z)) > 0.5f) {
         face = vec3(player.velocity.x, 0.0f, player.velocity.z);
     }
@@ -479,16 +481,17 @@ bool HudFeedMeasured(const string &in key, const string &in text, int font) {
 }
 
 void HudDrawFeed() {
-    for(int i = int(hud_feed_lines.length()) - 1; i >= 0; --i) {
-        if(the_time - hud_feed_lines[i].t0 > hud_feed_lines[i].life) hud_feed_lines.removeAt(i);
+    for(int i = int(hud_history.feed_lines.length()) - 1; i >= 0; --i) {
+        if(the_time - hud_history.feed_lines[i].t0 > hud_history.feed_lines[i].life) hud_history.feed_lines.removeAt(i);
     }
 
     float u = HudU(), lh = HudLineHeight(kHudFontText), gap = lh * 0.45f;
     float right = hud_w - 30.0f * u;
     float y = hud_map ? HudMapRadius() * 2.0f + 42.0f * u : 26.0f * u;
 
-    for(int i = int(hud_feed_lines.length()) - 1; i >= 0; --i) {  // newest first
-        HudFeedLine@ l = hud_feed_lines[i];
+    for(int i = int(hud_history.feed_lines.length()) - 1; i >= 0; --i) {  // newest first
+        if(hud_histories.length() > 2 && y + lh * 1.6f >= hud_h - HudMapRadius() * 2.0f - 30.0f * u) break;
+        HudFeedLine@ l = hud_history.feed_lines[i];
         float age = the_time - l.t0;
         float a = min(1.0f, (l.life - age) / 1.0f) * min(1.0f, age / 0.12f);
         string ka = "feed" + l.key + "a", kb = "feed" + l.key + "b", kt = "feed" + l.key + "t";

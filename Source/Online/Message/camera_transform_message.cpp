@@ -27,13 +27,14 @@
 #include <Utility/binn_util.h>
 
 namespace OnlineMessages {
-CameraTransformMessage::CameraTransformMessage(vec3 position, vec3 flat_facing, vec3 facing, vec3 up, float x_rotation, float y_rotation) : OnlineMessageBase(OnlineMessageCategory::LEVEL_TRANSIENT),
-                                                                                                                                            position(position),
-                                                                                                                                            flat_facing(flat_facing),
-                                                                                                                                            facing(facing),
-                                                                                                                                            up(up),
-                                                                                                                                            x_rotation(x_rotation),
-                                                                                                                                            y_rotation(y_rotation) {
+CameraTransformMessage::CameraTransformMessage(vec3 position, vec3 flat_facing, vec3 facing, vec3 up, float x_rotation, float y_rotation, uint8_t local_index) : OnlineMessageBase(OnlineMessageCategory::LEVEL_TRANSIENT),
+                                                                                                                                                                 position(position),
+                                                                                                                                                                 flat_facing(flat_facing),
+                                                                                                                                                                 facing(facing),
+                                                                                                                                                                 up(up),
+                                                                                                                                                                 x_rotation(x_rotation),
+                                                                                                                                                                 y_rotation(y_rotation),
+                                                                                                                                                                 seat(local_index) {
     reliable_delivery = false;
 }
 
@@ -48,12 +49,14 @@ binn* CameraTransformMessage::Serialize(void* object) {
     binn_object_set_float(l, "x_rotation", t->x_rotation);
     binn_object_set_float(l, "y_rotation", t->y_rotation);
 
+    if (t->seat) binn_object_set_uint8(l, "seat", t->seat);
     return l;
 }
 
 void CameraTransformMessage::Deserialize(void* object, binn* l) {
     CameraTransformMessage* t = static_cast<CameraTransformMessage*>(object);
 
+    binn_object_get_uint8(l, "seat", &t->seat);
     binn_object_get_vec3(l, "position", &t->position);
     binn_object_get_vec3(l, "flat_facing", &t->flat_facing);
     binn_object_get_vec3(l, "facing", &t->facing);
@@ -65,8 +68,9 @@ void CameraTransformMessage::Deserialize(void* object, binn* l) {
 void CameraTransformMessage::Execute(const OnlineMessageRef& ref, void* object, PeerID from) {
     CameraTransformMessage* t = static_cast<CameraTransformMessage*>(object);
 
-    if (Online::Instance()->online_session->player_states.find(from) != Online::Instance()->online_session->player_states.end()) {
-        int camera_id = Online::Instance()->online_session->player_states[from].camera_id;  // TODO this assumes peer_id == player_id
+    PlayerID player;
+    if (Online::Instance()->PlayerForSeat(from, t->seat, player)) {
+        int camera_id = Online::Instance()->online_session->player_states.at(player).camera_id;
         Camera* camera = ActiveCameras::Instance()->GetCamera(camera_id);
         if (camera != nullptr) {
             camera->SetPos(t->position);

@@ -65,6 +65,9 @@ class Lobby {
     std::string Challenge(int id);
     std::string Answer(const std::string& nonce);
     bool Admitted(int id) const;
+    // Reserve one slot atomically with pending network admissions.
+    bool AddLocal(int leader, int player);
+    bool SupportsLocalPlayers() const;
     bool Spectator(int id) const;
     bool Watching(int id) const;
     std::string Population() const;
@@ -117,6 +120,13 @@ class Lobby {
         int spectator_limit = 4;
         std::set<int> spectators;
         std::map<int, std::string> challenges, members;
+        std::map<int, int> locals;  // player -> leader, not separate connections
+        bool supports_local = false;
+        int Playing() const { return 1 + int(members.size()) + int(locals.size()) - int(spectators.size()); }
+        int Leader(int player) const {
+            auto it = locals.find(player);
+            return it == locals.end() ? player : it->second;
+        }
         std::map<int, Applicant> queue;
         std::set<std::string> banned;
         std::set<int> muted;

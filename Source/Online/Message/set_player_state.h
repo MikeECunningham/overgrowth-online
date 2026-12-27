@@ -31,6 +31,8 @@ namespace OnlineMessages {
 class SetPlayerState : public OnlineMessageBase {
    private:
     PlayerID player_id;
+    PlayerID leader = 0;
+    uint8_t local_index = 0;
 
     CommonObjectID object_id;
     std::string playername;

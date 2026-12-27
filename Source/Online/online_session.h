@@ -54,7 +54,10 @@ class OnlineMessageBase;
 /// Once leaving multiplayer this object will be deallocated.
 class OnlineSession {
    public:
-    PlayerID local_player_id = 0;  // TODO this will have to become an array to support multiple people per connection
+    PlayerID local_player_id = 0;  // transport owner and leader of this machine's party
+    unsigned requested_seats = 0;
+    double seat_deadline_ms = 0.0;
+    std::string seat_feedback;
 
     queue<AngelScriptUpdate> peer_queued_level_updates;
     queue<AngelScriptUpdate> peer_queued_sync_updates;

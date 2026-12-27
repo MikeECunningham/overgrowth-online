@@ -379,7 +379,7 @@ class Online {
     ZSTD_CCtx* zstdCContext;
     ZSTD_DCtx* zstdDContext;
 
-    map<string, KeyState> client_key_down_map_state;
+    map<string, KeyState> client_key_down_map_state[kLocalPlayers];
 
    public:
     static Online* Instance() {
@@ -404,6 +404,12 @@ class Online {
     void StopListening();
 
     vector<PlayerState> GetPlayerStates();
+    // Resolve the sender on the host. A packet never specifies another connection.
+    bool PlayerForSeat(PlayerID owner, unsigned index, PlayerID& player) const;
+    unsigned LocalPlayerCount() const;
+    unsigned LocalViewCount() const;
+    void RestoreParty(PlayerID leader);
+    std::string LocalParty(const std::string& action);
 
     void CloseConnection(NetConnectionID conn_id, ConnectionClosedReason reason);
 
@@ -901,6 +907,9 @@ class Online {
     };
     std::deque<DelayedSend> net_sim_queue;  // network thread only
 
+    void ChangeParty(PlayerID leader, unsigned seats);
+    void RemoveSeat(PlayerID player);
+    void UpdateParty();
     void UpdateLobby(SceneGraph* scenegraph);  // (LateUpdate)
     void RememberCamp();                       // host: the card and access, for the next camp
     std::mutex lobby_requests_lock;

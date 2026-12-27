@@ -427,19 +427,31 @@ bool TestBridge::DispatchTools(const std::string& cmd, const Json::Value& req, J
     } else if (cmd == "pad") {
         // A controller that isn't there: {"plug": true} | {"button": n, "frames": n} (SDL's order: 0 A, 1 B, 2 X, 3 Y, 4 back, 6 start,
         // 9 LB, 10 RB, 11 up, 12 down, 13 left, 14 right) | {"axis": n, "value": -1..1} | {"unplug": true}
-        static int which = -1;
-        static SDL_Joystick* pad = NULL;
-        if (req.get("plug", false).asBool() && which < 0) {
-            which = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 0);
+        // A device index shifts on unplug, so keep only the open handle.
+        static SDL_Joystick* pads[4] = {};
+        const unsigned index = req.get("index", 0).asUInt();
+        if (index >= 4) throw std::runtime_error("invalid pad index");
+        SDL_Joystick*& pad = pads[index];
+        if (req.get("plug", false).asBool() && !pad) {
+            const int which = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 0);
             if (which < 0) throw std::runtime_error(SDL_GetError());
             pad = SDL_JoystickOpen(which);
+            if (!pad) {
+                SDL_JoystickDetachVirtual(which);
+                throw std::runtime_error("failed to open virtual pad");
+            }
             SDL_JoystickSetVirtualAxis(pad, 4, -32768);
             SDL_JoystickSetVirtualAxis(pad, 5, -32768);
-        } else if (req.get("unplug", false).asBool() && which >= 0) {
+        } else if (req.get("unplug", false).asBool() && pad) {
+            const auto instance = SDL_JoystickInstanceID(pad);
             SDL_JoystickClose(pad);
-            SDL_JoystickDetachVirtual(which);
-            which = -1;
-            pad = NULL;
+            pad = nullptr;
+            for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+                if (SDL_JoystickGetDeviceInstanceID(i) == instance) {
+                    SDL_JoystickDetachVirtual(i);
+                    break;
+                }
+            }
         } else if (!pad) {
             throw std::runtime_error("no pad: plug it first");
         }

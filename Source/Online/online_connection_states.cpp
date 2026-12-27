@@ -170,7 +170,12 @@ void StateEstablished::OnEnter() {
     PlayerState player_state;
     player_state.playername = actor->player_name;
     player_state.object_id = -1;  // no character yet (ownership looks avatars up by id)
-    Online::Instance()->online_session->player_states[actor->player_id] = player_state;
+    // The same connection goes through establishment on every map. Preserve
+    // its input and view slots while its level-local avatar is being replaced.
+    auto& state = Online::Instance()->online_session->player_states[actor->player_id];
+    player_state.camera_id = state.camera_id;
+    player_state.controller_id = state.controller_id;
+    state = player_state;
     Online::Instance()->Send<OnlineMessages::SetPlayerState>(actor->player_id, &player_state);
 
     Online::Instance()->Send<OnlineMessages::PCSLoadingCompletedMessage>();

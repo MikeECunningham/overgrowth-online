@@ -47,7 +47,7 @@ float hud_layer_scale = -1.0f;
 vec2 HudToGui(const vec2 &in screen) {
     // (its middle 16:9 on a wider screen)
     float side = (float(GetScreenWidth()) - screenMetrics.screenSize.x) * 0.5f;
-    return vec2((screen.x - side) / screenMetrics.GUItoScreenXScale, screen.y / screenMetrics.GUItoScreenYScale);
+    return vec2((hud_origin.x + screen.x - side) / screenMetrics.GUItoScreenXScale, (hud_origin.y + screen.y) / screenMetrics.GUItoScreenYScale);
 }
 
 float HudGuiToScreen() {
@@ -59,7 +59,7 @@ float hud_text_size = 1.0f;
 // The fonts' sizes: a 1440 high screen's pixels, times the player's sizes (Settings, HUD)
 int HudFontSize(int font) {
     float base = font == kHudFontHead ? 34.0f : font == kHudFontText ? 28.0f : font == kHudFontSmall ? 24.0f : 52.0f;
-    float gui = float(GetScreenHeight()) / 1440.0f / max(0.01f, screenMetrics.GUItoScreenYScale);
+    float gui = hud_size_height / 1440.0f / max(0.01f, screenMetrics.GUItoScreenYScale);
     return max(8, int(base * hud_scale * hud_part * hud_text_size * gui + 0.5f));
 }
 
@@ -107,7 +107,12 @@ void HudLayerSetUp() {
     hud_layer_scale = hud_scale;
 }
 
-HudItem@ HudItemFor(const string &in key, bool image) {
+string HudItemKey(const string &in part) {
+    return hud_view == 0 ? part : hud_view + ":" + part;
+}
+
+HudItem@ HudItemFor(const string &in part, bool image) {
+    string key = HudItemKey(part);
     HudItem@ item;
 
     if(hud_item_index.get(key, @item)) {
@@ -179,7 +184,11 @@ vec2 HudText(const string &in key, const string &in text, int font, const vec2 &
     }
 
     item.text.setColor(color);
-    item.text.setVisible(!item.fresh && color.a > 0.01f);
+    // The shared IMGUI text layer has no per-viewport scissor. Never paint
+    // a name or a damage number across the edge of another player's view.
+    bool inside = hud_histories.length() <= 1 || (left.x >= 0.0f && left.y >= 0.0f &&
+                  left.x + size.x <= hud_w && left.y + size.y <= hud_h);
+    item.text.setVisible(inside && !item.fresh && color.a > 0.01f);
     hud_root.moveElement(item.name, HudToGui(left));
     return size;
 }
@@ -188,7 +197,7 @@ vec2 HudText(const string &in key, const string &in text, int font, const vec2 &
 vec2 HudTextSize(const string &in key, const string &in text, int font) {
     HudItem@ item;
 
-    if(!hud_item_index.get("t:" + key, @item) || item.fresh || item.shown != text ||
+    if(!hud_item_index.get(HudItemKey("t:" + key), @item) || item.fresh || item.shown != text ||
             item.font_name != HudFontName(font, text) || item.font_size != HudFontSize(font)) {
         return vec2(0.0f);
     }
@@ -201,8 +210,8 @@ void HudBrush(const string &in key, const vec2 &in a, const vec2 &in b, const ve
     HudItem@ item = HudItemFor("b:" + key, true);
     item.used = true;
     item.fresh = false;
-    vec2 ga = HudToGui(a);
-    vec2 gb = HudToGui(b);
+    vec2 ga = HudToGui(vec2(max(0.0f, a.x), max(0.0f, a.y)));
+    vec2 gb = HudToGui(vec2(min(hud_w, b.x), min(hud_h, b.y)));
     item.image.setSize(vec2(max(1.0f, gb.x - ga.x), max(1.0f, gb.y - ga.y)));
     item.image.setColor(color);
     item.image.setVisible(color.a > 0.01f);

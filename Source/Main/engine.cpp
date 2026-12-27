@@ -53,6 +53,7 @@
 #include <Graphics/retargetfile.h>
 #include <Graphics/sky.h>
 #include <Graphics/camera.h>
+#include <Graphics/local_viewport.h>
 #include <Graphics/shaders.h>
 #include <Graphics/font_renderer.h>
 #include <Graphics/simplify.hpp>
@@ -3459,50 +3460,22 @@ void Engine::DrawLoadScreen(bool loading_in_progress) {
 
 void Engine::SetViewportForCamera(int which_cam, int num_screens, Graphics::ScreenType screen_type) {
     Graphics* graphics = Graphics::Instance();
-    switch (which_cam) {
-        case 0:  // Draw the first screen, which might take up the whole viewport, or just half
-            if (num_screens == 1) {
-                active_screen_start = vec2(0.0f, 0.0f);
-                active_screen_end = vec2(1.0f, 1.0f);
-            } else if (num_screens == 2) {
-                active_screen_start = vec2(0.0f, 0.0f);
-                active_screen_end = vec2(1.0f, 0.5f);
-            } else if (num_screens == 3 || num_screens == 4) {
-                active_screen_start = vec2(0.0f, 0.0f);
-                active_screen_end = vec2(0.5f, 0.5f);
-            }
-            break;
-        case 1:  // The second screen always just takes half the viewport
-            if (num_screens == 2) {
-                active_screen_start = vec2(0.0f, 0.5f);
-                active_screen_end = vec2(1.0f, 1.0f);
-            } else if (num_screens == 3 || num_screens == 4) {
-                active_screen_start = vec2(0.5f, 0.0f);
-                active_screen_end = vec2(1.0f, 0.5f);
-            }
-            break;
-        case 2:
-            active_screen_start = vec2(0.0f, 0.5f);
-            active_screen_end = vec2(0.5f, 1.0f);
-            break;
-        case 3:
-            active_screen_start = vec2(0.5f, 0.5f);
-            active_screen_end = vec2(1.0f, 1.0f);
-            break;
-    }
-
+    const LocalViewports::Rect rect = LocalViewports::ForPlayer(which_cam, num_screens);
+    active_screen_start = vec2(rect.left, rect.bottom);
+    active_screen_end = vec2(rect.right, rect.top);
     graphics->startDraw(active_screen_start, active_screen_end, screen_type);
 }
 
 void Engine::DrawCubeMap(TextureRef cube_map, const vec3& pos, SceneGraph::SceneDrawType scene_draw_type) {
     Graphics* graphics = Graphics::Instance();
     CHECK_GL_ERROR();
+    const int previous_camera = ActiveCameras::GetID();
+    ActiveCameras::SetPreview();
     // TODO: Why do we have to render the first one twice? Some state is messed up
     for (int temp_i = -1; temp_i < 6; ++temp_i) {
         PROFILER_GPU_ZONE(g_profiler_ctx, "Draw cubemap face")
         int i = max(0, temp_i);
         graphics->startDraw(vec2(0.0f, 0.0f), vec2(128.0f, 128.0f), Graphics::kTexture);
-        ActiveCameras::Set(1);
         CHECK_GL_ERROR();
         ActiveCameras::Get()->SetFlags(Camera::kPreviewCamera);
         // Apply camera object settings to camera
@@ -3544,6 +3517,7 @@ void Engine::DrawCubeMap(TextureRef cube_map, const vec3& pos, SceneGraph::Scene
 
         camera->flexible_fov = true;
     }
+    ActiveCameras::Set(previous_camera);
     CHECK_GL_ERROR();
 }
 
@@ -4390,7 +4364,20 @@ void Engine::NewLevel() {
 }
 
 bool Engine::GetSplitScreen() const {
+    if (Online::Instance()->IsActive()) return Online::Instance()->LocalViewCount() > 1;
     return forced_split_screen_mode == kForcedModeSplit || (forced_split_screen_mode == kForcedModeNone && Graphics::Instance()->config_.split_screen());
+}
+
+// Scripts drawing overlays and the renderer must agree which views are live.
+// The editor, party camp and cutscenes have a single shared camera.
+unsigned Engine::LocalViewCount() const {
+    auto* online = Online::Instance();
+    if (!scenegraph_ || !scenegraph_->map_editor || scenegraph_->map_editor->state_ != MapEditor::kInGame ||
+        (scenegraph_->level && scenegraph_->level->DialogueCameraControl()) || online->CoopCutscene()) {
+        return 1;
+    }
+    if (online->IsActive()) return online->LocalViewCount();
+    return GetSplitScreen() ? clamp(num_avatars, 1, 4) : 1;
 }
 
 static const int kCollisionNormalVersion = 2;
@@ -4659,12 +4646,7 @@ void Engine::Draw() {
         // Get number of screens that we need
         const GraphicsConfig& graphics_config = graphics->config_;
         scenegraph_->GetPlayerCharacterIDs(&num_avatars, avatar_ids, kMaxAvatars);
-        unsigned num_screens = clamp(num_avatars, 1, 4);
-        // (Overgrowth Online: one player per machine online; the other players'
-        // characters are not screens here)
-        if (!Engine::Instance()->GetSplitScreen() || scenegraph_->map_editor->state_ != MapEditor::kInGame || Online::Instance()->IsActive()) {
-            num_screens = 1;
-        }
+        const unsigned num_screens = LocalViewCount();
         bool old_simple_water = g_simple_water;
         if (num_screens > 1) {
             g_simple_water = true;
@@ -4970,6 +4952,10 @@ void Engine::Draw() {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Draw screen");
             PushGPUProfileRange("Draw Screen");
             SetViewportForCamera(i, num_screens, Graphics::kRender);
+            if (graphics->viewport_dim[2] <= 0 || graphics->viewport_dim[3] <= 0) {
+                PopGPUProfileRange();
+                continue;
+            }
             ActiveCameras::Set(i);
             ActiveCameras::Get()->SetAutoCamera(config["auto_camera"].toNumber<bool>());
             if (level_loaded_) {  // Draw the in-game scene if level is loaded
@@ -4980,6 +4966,7 @@ void Engine::Draw() {
         }
         CHECK_GL_ERROR();
         // Draw GUI layer
+        ActiveCameras::Set(0);
         {
             PROFILER_GPU_ZONE(g_profiler_ctx, "Draw GUI screen");
             PushGPUProfileRange("Draw GUI Screen");

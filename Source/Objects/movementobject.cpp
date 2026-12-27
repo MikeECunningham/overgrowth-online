@@ -1258,7 +1258,7 @@ bool MovementObject::UpdateBeforePose(float timestep) {
     // player's is controlled): with split screen on its virtual controller id
     // became the active camera, one without a camera object, and the proxy
     // branch below never sets 0 back -> null camera object, crash on a join
-    if (controlled && !network_proxy && (Engine::Instance()->GetSplitScreen() || controller_id == 0)) {
+    if (controlled && !network_proxy && controller_id >= 0 && controller_id < kLocalPlayers && (Engine::Instance()->GetSplitScreen() || controller_id == 0)) {
         ActiveCameras::Set(controller_id);
         ActiveCameras::Get()->IncrementProgress();
     }

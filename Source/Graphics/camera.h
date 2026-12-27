@@ -360,10 +360,19 @@ class ActiveCameras {
 
     std::list<Camera> cameras;
     std::vector<Camera*> camera_ptrs;
+    // Reflection probes and editor thumbnails must not take player two's view.
+    Camera preview_camera;
+    static constexpr int kPreview = -2;
     Camera* active;
     int active_id;
 
     void mSet(int which) {
+        if (which == kPreview) {
+            active = &preview_camera;
+            active_id = which;
+            return;
+        }
+        if (which < 0 || which >= 255) return;
         if (which >= (int)cameras.size()) {
             cameras.resize(which + 1);
             camera_ptrs.resize(cameras.size());
@@ -398,7 +407,7 @@ class ActiveCameras {
     void FreeVirtualCameraInstance(int index) {
         int virtual_camera_index = index - 255;
 
-        if (virtual_camera_index >= 0) {
+        if (virtual_camera_index >= 0 && virtual_camera_index < (int)virtual_cameras.size()) {
             free_virtual_cameras.push_back(virtual_camera_index);
         }
     }
@@ -412,7 +421,10 @@ class ActiveCameras {
         return Instance()->active;
     }
 
+    static void SetPreview() { Set(kPreview); }
+
     static Camera* GetCamera(int camera_id) {
+        if (camera_id == kPreview) return &Instance()->preview_camera;
         if (camera_id >= 255) {
             int virtual_camera_index = camera_id - 255;
 
@@ -425,7 +437,7 @@ class ActiveCameras {
 #ifdef DEBUG
             if (NumCameras() <= camera_id) {
                 LOGW << "Trying to get camera with id " << camera_id << ", but only " << NumCameras() << " are available" << std::endl;
-                return Instance()->camera_ptrs[camera_id];
+                return nullptr;
             }
 #endif
             if (camera_id >= 0 && camera_id < Instance()->camera_ptrs.size()) {
@@ -463,6 +475,7 @@ class ActiveCameras {
     }
 
     void Dispose() {
+        free_virtual_cameras.clear();
         virtual_cameras.clear();
         cameras.clear();
         camera_ptrs.clear();

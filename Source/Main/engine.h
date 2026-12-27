@@ -189,6 +189,7 @@ class Engine : public ModLoadingCallback {
 
     void SetForcedSplitScreenMode(ForcedSplitScreenMode mode) { forced_split_screen_mode = mode; }
     bool GetSplitScreen() const;
+    unsigned LocalViewCount() const;
 
     bool quitting_;
     bool paused;
@@ -296,7 +297,7 @@ class Engine : public ModLoadingCallback {
     // These are just members to avoid mallocs
    public:
     static const int kMaxAvatars = 64;
-    int num_avatars;
+    int num_avatars = 0;
     int num_npc_avatars;
     int avatar_ids[kMaxAvatars];
     int npc_avatar_ids[kMaxAvatars];

@@ -362,7 +362,24 @@ void Lobby::SetSite(const std::string& key, const std::string& value) {
     }
 }
 
+bool Lobby::AddLocal(int leader, int player) {
+    std::lock_guard<std::mutex> guard(lock_);
+    if (!host_ || state_ != State::kCamp || access_.Playing() >= access_.limit ||
+        (leader && !access_.members.count(leader)) || access_.spectators.count(leader) ||
+        access_.locals.count(player) || player == leader) return false;
+    access_.locals.emplace(player, leader);
+    ready_[leader] = false;
+    dirty_ = true;
+    return true;
+}
+
+bool Lobby::SupportsLocalPlayers() const {
+    std::lock_guard<std::mutex> guard(lock_);
+    return active_ && (host_ || access_.supports_local);
+}
+
 bool Lobby::Participating(int id) const {
+    id = access_.Leader(id);
     return !access_.spectators.count(id) && !away_.count(id);
 }
 
@@ -382,7 +399,7 @@ bool Lobby::Watching(int id) const {
 
 std::string Lobby::Population() const {
     std::lock_guard<std::mutex> guard(lock_);
-    return std::to_string(1 + access_.members.size() - access_.spectators.size()) + "/" +
+    return std::to_string(access_.Playing()) + "/" +
            std::to_string(access_.limit);
 }
 
@@ -426,7 +443,7 @@ std::string Lobby::Opposition() const {
 bool Lobby::AllReady() const {
     for (const Member& m : roster_) {
         if (!Participating(m.player)) continue;
-        auto it = ready_.find(m.player);
+        auto it = ready_.find(access_.Leader(m.player));
         if (it == ready_.end() || !it->second) {
             return false;
         }
@@ -448,9 +465,14 @@ bool Lobby::Start(bool force, double now_ms, std::string* why) {
     if (!AllReady()) {
         bool other_ready = false;
         for (const auto& r : ready_) {
-            other_ready = other_ready || (r.first != 0 && Participating(r.first) && r.second);
+            other_ready = other_ready || (access_.Leader(r.first) != 0 && Participating(r.first) && r.second);
         }
-        if (!force || (PresentPlayers() > 1 && !other_ready)) {
+        // A couch party has one decision. A second pad must not supply
+        // the other connection's vote when the host forces a start.
+        const bool another_party = std::any_of(roster_.begin(), roster_.end(), [&](const Member& m) {
+            return Participating(m.player) && access_.Leader(m.player) != 0;
+        });
+        if (!force || (another_party && !other_ready)) {
             if (why) *why = force ? "nobody else is ready" : "not everyone is ready";
             return false;
         }
@@ -642,13 +664,17 @@ void Lobby::Request(int player, const std::string& kind, const std::string& valu
     }
     if (state_ == State::kCamp && kind == "role" && player != 0) {
         auto& a = access_;
+        for (const auto& local : a.locals) {
+            if (local.second == player) return;  // remove the other seats first
+        }
         if (value == "spectator" && (int)a.spectators.size() < a.spectator_limit) {
             a.spectators.insert(player);
             teams_.erase(player);
             builders_.erase(player);
-        } else if (value == "player" && (int)(a.members.size() - a.spectators.size()) + 1 < a.limit) {
+        } else if (value == "player" && a.Playing() < a.limit) {
             a.spectators.erase(player);
-        } else return;
+        } else
+            return;
         ready_[player] = false;
         Balance(false);
         dirty_ = true;
@@ -666,7 +692,7 @@ void Lobby::Request(int player, const std::string& kind, const std::string& valu
         }
         state_ = State::kCountdown;
         forced_ = false;
-        for (const auto& m : roster_) ready_[m.player] = !access_.spectators.count(m.player);
+        for (const auto& m : roster_) ready_[access_.Leader(m.player)] = !access_.spectators.count(m.player);
         countdown_end_ms_ = now_ms + kCountdownMs;
         dirty_ = true;
         return;
@@ -682,7 +708,7 @@ void Lobby::Request(int player, const std::string& kind, const std::string& valu
         for (const auto& m : roster_) {
             if (m.player && !access_.spectators.count(m.player) && value == std::to_string(m.player)) {
                 builders_[m.player] = !builders_[m.player];
-                ready_[m.player] = false;
+                ready_[access_.Leader(m.player)] = false;
                 dirty_ = true;
             }
         }
@@ -692,6 +718,15 @@ void Lobby::Request(int player, const std::string& kind, const std::string& valu
             Balance(true);
             ready_.clear();
             dirty_ = true;
+        } else if (kind == "local_team" && !card_["locked"].asBool() && value.size() == 5 &&
+                   value[3] == ':' && value[4] >= '1' && value[4] <= '0' + card_["teams"].asInt()) {
+            for (const auto& local : access_.locals) {
+                if (local.second == player && std::to_string(local.first) == value.substr(0, 3)) {
+                    teams_[local.first] = value[4] - '0';
+                    ready_[player] = false;
+                    dirty_ = true;
+                }
+            }
         } else if (kind == "team" && !card_["locked"].asBool() && value.size() == 1 &&
                    value[0] >= '1' && value[0] <= '0' + card_["teams"].asInt()) {
             teams_[player] = value[0] - '0';
@@ -761,10 +796,11 @@ bool Lobby::UpdateHost(const std::vector<Member>& present, double now_ms) {
     }
     if (state_ == State::kCamp) {
         for (const auto& m : present) {
+            if (access_.locals.count(m.player)) continue;
             if (!activity_.count(m.player)) activity_[m.player] = now_ms;
             if (!access_.spectators.count(m.player) && now_ms - activity_[m.player] >= 120000 &&
                 away_.insert(m.player).second) {
-                ready_[m.player] = false;
+                ready_[access_.Leader(m.player)] = false;
                 dirty_ = true;
             }
         }
@@ -799,6 +835,7 @@ void Lobby::RebuildSnapshot(double now_ms) {
 std::string Lobby::BuildSnapshot(double now_ms) const {
     Json::Value s(Json::objectValue);
     s["v"] = kSnapshotVersion;
+    s["local_players"] = true;
     s["state"] = StateName(state_);
     s["countdown_ms"] = state_ == State::kCountdown ? std::max(0.0, countdown_end_ms_ - now_ms) : 0.0;
     s["forced"] = forced_;
@@ -817,13 +854,14 @@ std::string Lobby::BuildSnapshot(double now_ms) const {
     for (const Member& m : roster_) {
         Json::Value r(Json::objectValue);
         r["id"] = m.player;
+        r["leader"] = access_.Leader(m.player);
         r["name"] = m.name;
         r["ping"] = m.ping;
-        auto it = ready_.find(m.player);
+        auto it = ready_.find(access_.Leader(m.player));
         r["ready"] = it != ready_.end() && it->second;
         r["team"] = teams_.count(m.player) ? teams_.at(m.player) : 0;
         r["spectator"] = access_.spectators.count(m.player) != 0;
-        r["away"] = away_.count(m.player) != 0;
+        r["away"] = away_.count(access_.Leader(m.player)) != 0;
         r["builder"] = !access_.spectators.count(m.player) && (m.player == 0 || !card_["chosen"].asBool() ||
                         (builders_.count(m.player) && builders_.at(m.player)));
         r["host"] = m.player == 0;
@@ -866,6 +904,7 @@ void Lobby::Receive(const std::string& json, double now_ms) {
     received_countdown_ms_ = s.get("countdown_ms", 0.0).asDouble();
     received_ms_ = now_ms;
     access_.waiting = false;
+    access_.supports_local = s["local_players"].isBool() && s["local_players"].asBool();
     access_.spectators.clear();
     if (s["roster"].isArray()) for (auto& m : s["roster"]) {
         if (m.isObject() && m["spectator"].isBool() && m["spectator"].asBool() && m["id"].isInt())
@@ -970,6 +1009,14 @@ bool Lobby::Muted(int id) const {
 
 void Lobby::Depart(int id) {
     std::lock_guard<std::mutex> guard(lock_);
+    auto seat = access_.locals.find(id);
+    if (seat != access_.locals.end()) {
+        ready_[seat->second] = false;
+        access_.locals.erase(seat);
+    }
+    for (auto it = access_.locals.begin(); it != access_.locals.end();) {
+        it = it->second == id ? access_.locals.erase(it) : std::next(it);
+    }
     access_.members.erase(id);
     access_.spectators.erase(id);
     activity_.erase(id);
@@ -1016,7 +1063,8 @@ std::string Lobby::Access(const std::string& action, int id, const std::string& 
     if (action == "ban" && a.members.count(id)) a.banned.insert(a.members[id]);
     else if (action == "password") a.password = value.substr(0, 48);
     else if (action == "ask") a.ask = value == "1";
-    else if (action == "limit" && id >= 2 && id <= 8 && (int)(a.members.size()-a.spectators.size()) < id) a.limit = id;
+    else if (action == "limit" && id >= 2 && id <= 8 && a.Playing() <= id)
+        a.limit = id;
     else if (action == "spectators" && id >= (int)a.spectators.size() && id <= 4) a.spectator_limit = id;
     else if (action == "access" && (value == "friends" || value == "invite" || value == "public")) {
         if (value != a.visibility) a.invite = RandomKey();
@@ -1066,7 +1114,8 @@ ConnectionClosedReason Lobby::Admit(int id, const std::string& identity, const s
     if (state_ == State::kPlaying && card_["late"] == "spectator") {
         if ((int)a.spectators.size() >= a.spectator_limit) return Reason::LOBBY_FULL;
         a.spectators.insert(id);
-    } else if ((int)(a.members.size() - a.spectators.size()) + 1 >= a.limit) return Reason::LOBBY_FULL;
+    } else if (a.Playing() >= a.limit)
+        return Reason::LOBBY_FULL;
     a.members[id] = identity;
     dirty_ = true;
     return Reason::ADMITTED;

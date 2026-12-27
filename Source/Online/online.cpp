@@ -254,6 +254,8 @@ void Online::ChangeLevel(const string& id) {
     // Reset every peer to a pending connection state.
     online_session->client_connection_manager.ResetConnections();
 
+    online_session->player_inputs.clear();
+    for (auto& previous : client_key_down_map_state) previous.clear();
     // Reset every player's possession
     online_session->connected_peers_lock.lock();
     for (auto& it : online_session->player_states) {
@@ -312,12 +314,14 @@ void Online::PossessAvatar(PlayerID player_id, ObjectID object_id) {
     // LOGI << std::to_string(player_id) << " possessed " << std::to_string(object_id) << std::endl;
     online_session->player_states[player_id].object_id = object_id;
     Send<OnlineMessages::SetPlayerState>(player_id, &online_session->player_states[player_id]);
+    if (player_id < kFirstGuestSeat || player_id == (PlayerID)-1) RestoreParty(player_id);
 }
 
 ObjectID Online::CreateCharacter() {
     SceneGraph* scenegraph = Engine::Instance()->GetSceneGraph();
 
     ObjectID id = scenegraph->map_editor->CreateObject(default_hot_join_characte_path);
+    if (id < 0) return -1;
     std::string team = "";
     vec3 position = vec3(0.0f);
 
@@ -364,32 +368,38 @@ float Online::GetNoDataInterpStepOverRide() const {
 
 // Client side sending camera info to host
 void Online::SendPlayerCameraState() {
-    Camera* camera = ActiveCameras::Instance()->GetCamera(0);
-    Send<OnlineMessages::CameraTransformMessage>(camera->GetPos(), camera->GetFlatFacing(), camera->GetFacing(), camera->GetUpVector(), camera->GetXRotation(), camera->GetYRotation());
+    const unsigned count = LocalViewCount();
+    for (unsigned i = 0; i < count && i < unsigned(ActiveCameras::NumCameras()); ++i) {
+        Camera* camera = ActiveCameras::GetCamera(i);
+        if (camera)
+            Send<OnlineMessages::CameraTransformMessage>(camera->GetPos(), camera->GetFlatFacing(), camera->GetFacing(), camera->GetUpVector(), camera->GetXRotation(), camera->GetYRotation(), uint8_t(i));
+    }
 }
 
 void Online::SendPlayerInputState() {
-    // Assume player one control. For split screen multiplayer we have to start dealing with multiplayer controllers here.
-    PlayerInput* player_input = Input::Instance()->GetController(0);
+    const unsigned count = LocalPlayerCount();
+    for (unsigned i = 0; i < count; ++i) {
+        PlayerInput* player_input = Input::Instance()->GetController(i);
+        if (!player_input || !player_input->enabled) continue;
+        for (const string& binding : Input::Instance()->GetAllAvailableBindings()) {
+            // TODO Can we make it so these bindings don't even show up in available bindings?
+            if (binding == "look_left" || binding == "look_right" || binding == "look_up" || binding == "look_down") {
+                continue;
+            }
 
-    for (const string& binding : Input::Instance()->GetAllAvailableBindings()) {
-        // TODO Can we make it so these bindings don't even show up in available bindings?
-        if (binding == "look_left" || binding == "look_right" || binding == "look_up" || binding == "look_down") {
-            continue;
-        }
+            KeyState local_keystate = player_input->key_down[binding];
+            KeyState remote_keystate = client_key_down_map_state[i][binding];
 
-        KeyState local_keystate = player_input->key_down[binding];
-        KeyState remote_keystate = client_key_down_map_state[binding];
-
-        // Ownership: our character runs here, so the host only needs what is
-        // held (its scripts may read it), not every frame a key stays down
-        bool changed = std::fabs(local_keystate.depth - remote_keystate.depth) > 0.05f ||
-                       (local_keystate.depth == 0.0f) != (remote_keystate.depth == 0.0f) ||
-                       (local_keystate.count > 0) != (remote_keystate.count > 0) ||
-                       (local_keystate.depth_count > 0) != (remote_keystate.depth_count > 0);
-        if (changed) {
-            Send<OnlineMessages::PlayerInputMessage>(local_keystate.depth, local_keystate.depth_count, local_keystate.count, online_session->binding_id_map_[binding]);
-            client_key_down_map_state[binding] = local_keystate;
+            // Ownership: our character runs here, so the host only needs what is
+            // held (its scripts may read it), not every frame a key stays down
+            bool changed = std::fabs(local_keystate.depth - remote_keystate.depth) > 0.05f ||
+                           (local_keystate.depth == 0.0f) != (remote_keystate.depth == 0.0f) ||
+                           (local_keystate.count > 0) != (remote_keystate.count > 0) ||
+                           (local_keystate.depth_count > 0) != (remote_keystate.depth_count > 0);
+            if (changed) {
+                Send<OnlineMessages::PlayerInputMessage>(local_keystate.depth, local_keystate.depth_count, local_keystate.count, online_session->binding_id_map_[binding], uint8_t(i));
+                client_key_down_map_state[i][binding] = local_keystate;
+            }
         }
     }
 }
@@ -593,6 +603,9 @@ void Online::SetLevelLoaded() {
         RemoveAllAvatarIds();
         AddFreeAvatarsIds();
         ObjectID avatar = GetFreeAvatarID();
+        auto self = online_session->local_player_id;
+        if (avatar >= 0 && online_session->player_states[self].object_id < 0) PossessAvatar(self, avatar);
+        RestoreParty(self);
 
         campaign_id = ModLoading::Instance().WhichCampaignLevelBelongsTo(level_name);
         // (the empty level, Data/Levels/nothing.xml, loads as a new level: no path of its own)
@@ -868,6 +881,14 @@ void Online::StopMultiplayer() {
             }
         }
 
+        if (IsHosting()) {
+            for (const auto& entry : online_session->player_states) {
+                const auto& state = entry.second;
+                if (state.controller_id >= 4) Input::Instance()->FreeRemotePlayerInput(state.controller_id);
+                if (state.camera_id >= 255) ActiveCameras::Instance()->FreeVirtualCameraInstance(state.camera_id);
+            }
+        }
+
         next_available_state_id = 1;
         next_free_peer_id = 1;
 
@@ -897,6 +918,8 @@ void Online::StopMultiplayer() {
 
         mode = MultiplayerMode::NoMultiplayer;
         camp_panel = camp_typing = false;
+        Input::Instance()->ClearParty();
+        for (auto& previous : client_key_down_map_state) previous.clear();
         lobby.Close();
         kick_reasons.clear();
         lobby_requests.clear();  // (Overgrowth Online: the camp ends with the session)
@@ -921,7 +944,7 @@ bool Online::IsLocalAvatar(const ObjectID avatar_id) const {
     // Is this avatar controlled by a playerstate? If yes, is it us?
     for (const auto& it : online_session->player_states) {
         if (it.second.object_id == avatar_id) {
-            return it.first == online_session->local_player_id;
+            return it.second.Owner(it.first) == online_session->local_player_id;
         }
     }
 
@@ -1039,7 +1062,7 @@ PlayerID Online::GetAvatarOwner(const ObjectID avatar_id) const {
     if (online_session != nullptr) {
         for (const auto& it : online_session->player_states) {
             if (it.second.object_id == avatar_id) {
-                return it.first;
+                return it.second.Owner(it.first);
             }
         }
     }
@@ -1275,42 +1298,38 @@ void Online::StreamCharacters(SceneGraph* sg) {
     }
 
     // 2. Send what each receiver is due: a client sends to the host only
+    struct View {
+        vec3 pos;
+        CommonObjectID avatar;
+        Camera* camera;
+    };
     struct Receiver {
         PeerID peer;
         NetConnectionID conn;
-        bool has_pos;
-        vec3 pos;
-        bool has_cam;
-        vec3 cam_pos;
-        vec3 cam_dir;
-        CommonObjectID avatar;
     };
     vector<Receiver> receivers;
     {
         lock_guard<mutex> guard(online_session->connected_peers_lock);
         for (const Peer& peer : online_session->connected_peers) {
-            receivers.push_back({peer.peer_id, peer.conn_id, false, vec3(0.0f), false, vec3(0.0f), vec3(0.0f), -1});
+            receivers.push_back({peer.peer_id, peer.conn_id});
         }
     }
     double budget = kSnapshotBudget / std::max<size_t>(1, receivers.size());  // bytes a second each
     vector<CommonObjectID> players_in_stream;  // (filled once, for the first receiver)
 
     for (Receiver& rc : receivers) {
-        auto ps = online_session->player_states.find(rc.peer);
-        if (IsHosting() && ps != online_session->player_states.end()) {
-            Object* o = sg->GetObjectFromID(ps->second.object_id);
-            if (o != nullptr && o->GetType() == _movement_object) {
-                rc.has_pos = true;
-                rc.pos = static_cast<MovementObject*>(o)->position;
-                rc.avatar = GetOriginalID(ps->second.object_id);
-            }
-
-            // Their view (the camera they send us, 5 Hz)
-            Camera* cam = ps->second.camera_id >= 0 ? ActiveCameras::GetCamera(ps->second.camera_id) : nullptr;
-            if (cam != nullptr) {
-                rc.has_cam = true;
-                rc.cam_pos = cam->GetPos();
-                rc.cam_dir = cam->GetFacing();
+        // One packet budget per connection. Keep a nearby fight at full
+        // priority if any of its views needs it, without duplicating poses.
+        View views[kLocalPlayers];
+        int count = 0;
+        if (IsHosting()) {
+            for (const auto& seat : online_session->player_states) {
+                const auto& p = seat.second;
+                if (p.Owner(seat.first) != rc.peer || p.object_id < 0 || count == kLocalPlayers) continue;
+                Object* o = sg->GetObjectFromID(p.object_id);
+                if (o && o->GetType() == _movement_object)
+                    views[count++] = {static_cast<MovementObject*>(o)->position, GetOriginalID(p.object_id),
+                                      p.camera_id >= 0 ? ActiveCameras::GetCamera(p.camera_id) : nullptr};
             }
         }
 
@@ -1337,13 +1356,19 @@ void Online::StreamCharacters(SceneGraph* sg) {
             if (r.owner == rc.peer || r.bytes.empty()) {
                 continue;  // their own character
             }
-            float dist = rc.has_pos ? distance(rc.pos, r.position) : 10.0f;
-            bool in_view = true;
-            if (rc.has_cam) {
-                vec3 to = r.position - rc.cam_pos;
-                in_view = length(to) < 12.0f || dot(normalize(to), rc.cam_dir) > 0.0f;  // (wide: the camera turns fast)
+            float dist = count ? std::numeric_limits<float>::max() : 10.0f;
+            bool in_view = !count, engaged = false;
+            for (int i = 0; i < count; ++i) {
+                const auto& view = views[i];
+                dist = std::min(dist, distance(view.pos, r.position));
+                if (!view.camera)
+                    in_view = true;
+                else {
+                    vec3 to = r.position - view.camera->GetPos();
+                    in_view |= length(to) < 12.0f || dot(to, view.camera->GetFacing()) > 0.0f;
+                }
+                engaged |= view.avatar >= 0 && (r.target == view.avatar || r.attacker == view.avatar);
             }
-            bool engaged = rc.avatar >= 0 && (r.target == rc.avatar || r.attacker == rc.avatar);
             double priority = StreamPriority(dist, in_view, engaged);
             // Players, and whoever fights one (a friend's fight is watched):
             // a few of them; full rate within 25 m, smooth however far (the
@@ -2967,13 +2992,20 @@ void Online::ReceiveOwnerOverride(CommonObjectID cid, PlayerID owner, bool activ
     if (IsHosting() && active && from != online_session->local_player_id) {
         // A guest takes over what its own character grabs: beside it
         SceneGraph* sg = Engine::Instance()->GetSceneGraph();
-        auto ps = online_session->player_states.find(from);
-        Object* taker = (sg != nullptr && ps != online_session->player_states.end()) ? sg->GetObjectFromID(ps->second.object_id) : nullptr;
-        Object* target = sg != nullptr ? sg->GetObjectFromID(GetObjectID(cid)) : nullptr;
-        if (taker == nullptr || target == nullptr || taker->GetType() != _movement_object || target->GetType() != _movement_object ||
-            distance(static_cast<MovementObject*>(taker)->position, static_cast<MovementObject*>(target)->position) > 5.0f) {
-            return;
+        Object* target = sg ? sg->GetObjectFromID(GetObjectID(cid)) : nullptr;
+        if (!target || target->GetType() != _movement_object) return;
+        bool close_enough = false;
+        for (const auto& entry : online_session->player_states) {
+            auto& p = entry.second;
+            if (p.Owner(entry.first) != from || p.object_id < 0) continue;
+            Object* taker = sg->GetObjectFromID(p.object_id);
+            if (taker && taker != target && taker->GetType() == _movement_object &&
+                distance(static_cast<MovementObject*>(taker)->position, static_cast<MovementObject*>(target)->position) <= 5.0f) {
+                close_enough = true;
+                break;
+            }
         }
+        if (!close_enough) return;
     }
 
     if (IsHosting()) {
@@ -3379,8 +3411,10 @@ void Online::AddPeer(NetFrameworkConnectionStatusChanged* data) {
         } else {
             Peer peer;
             peer.conn_id = data->conn_id;
-            while (!next_free_peer_id || next_free_peer_id == (PeerID)-1 || GetPeerFromID(next_free_peer_id))
-                ++next_free_peer_id;
+            if (!next_free_peer_id || next_free_peer_id >= kFirstGuestSeat) next_free_peer_id = 1;
+            while (GetPeerFromID(next_free_peer_id)) {
+                if (++next_free_peer_id == kFirstGuestSeat) next_free_peer_id = 1;
+            }
             peer.peer_id = next_free_peer_id++;
             peer.m_info = data->conn_info;
             {
@@ -3426,27 +3460,17 @@ void Online::CloseConnectionImmediate(NetConnectionID conn_id, ConnectionClosedR
 
     vector<Peer>::iterator peer = GetPeerIt(conn_id);
     if (peer != online_session->connected_peers.end()) {
-        PlayerID player_id = peer->peer_id;  // TODO We assume peer_id == player_id
+        PlayerID player_id = peer->peer_id;
         if (online_session->player_states.find(player_id) != online_session->player_states.end()) {
             auto& player_state = online_session->player_states[player_id];
 
             SendRawChatMessage(player_state.playername + " disconnected!");
 
-            // Clean up objects assigned to disconnected player
-            SceneGraph* graph = Engine::Instance()->GetSceneGraph();
-            if (graph != nullptr) {
-                Object* o = graph->GetObjectFromID(player_state.object_id);
-                if (o != nullptr) {
-                    if (o->created_on_the_fly) {
-                        graph->map_editor->RemoveObject(o, graph);  // (deletes it)
-                    } else {
-                        online_session->free_avatars.push_back(player_state.object_id);
-                        if (o->GetType() == _movement_object) {
-                            ((MovementObject*)o)->remote = false;
-                        }
-                    }
-                }
+            for (unsigned i = 1; i < kLocalPlayers; ++i) {
+                PlayerID member;
+                if (PlayerForSeat(player_id, i, member)) RemoveSeat(member);
             }
+            RemoveSeat(player_id);
 
             // Hand back what they held for a throw, choke or drag
             for (auto ov = owner_overrides.begin(); ov != owner_overrides.end();) {
@@ -3457,12 +3481,6 @@ void Online::CloseConnectionImmediate(NetConnectionID conn_id, ConnectionClosedR
                     ++ov;
                 }
             }
-
-            // Remove playerstate
-            online_session->player_states.erase(player_id);
-            Send<OnlineMessages::RemovePlayerState>(player_id);
-
-            // TODO do we need to clean the camera and controller of the player?
         }
 
         lobby.Depart(peer->peer_id);
@@ -3554,7 +3572,7 @@ void Online::ApplyPlayerInput() {
         unordered_map<uint8_t, int> depth;
 
         for (list<OnlineMessageRef>::iterator i = it.second.begin(); i != it.second.end();) {
-            PlayerInputMessage* piks = static_cast<PlayerInputMessage*>(it.second.front().GetData());
+            PlayerInputMessage* piks = static_cast<PlayerInputMessage*>(i->GetData());
 
             // Get player involved in the input, discard input if missing
             if (online_session->player_states.find(it.first) == online_session->player_states.end()) {
@@ -3632,8 +3650,9 @@ bool Online::TryGetPlayerState(PlayerState& player_state, ObjectID object_id) co
 }
 
 void Online::AssignNewControllerForPlayer(PlayerID player_id) {
-    online_session->player_states[player_id].controller_id = Input::Instance()->AllocateRemotePlayerInput();
-    online_session->player_states[player_id].camera_id = ActiveCameras::Instance()->CreateVirtualCameraInstance();
+    auto& state = online_session->player_states[player_id];
+    if (state.controller_id < 4) state.controller_id = Input::Instance()->AllocateRemotePlayerInput();
+    if (state.camera_id < 255) state.camera_id = ActiveCameras::Instance()->CreateVirtualCameraInstance();
 }
 
 size_t Online::CompressData(vector<char>& target_buffer, const void* source_buffer, uint32_t source_size) {
@@ -4599,7 +4618,7 @@ bool Online::OwnPlayerCharacter(ObjectID id) const {
     }
     for (const auto& it : online_session->player_states) {
         if (it.second.object_id == id) {
-            return it.first == online_session->local_player_id;
+            return it.second.Owner(it.first) == online_session->local_player_id;
         }
     }
     return false;
@@ -5495,6 +5514,7 @@ std::string Online::CampAction(const std::string& action, int id, const std::str
     if (action == "panel") camp_panel = id != 0;
     if (action == "typing") return camp_typing ? "yes" : "";
     if (action == "ticket" || action == "join") return "";
+    if (action == "locals") return LocalParty(value);
     if (action == "make_host") return MakeHost(id);
     if (action == "transfer") {  // (the camp and the menus: who we're moving to, "" none)
         lock_guard<mutex> guard(camp_transfer_lock);
@@ -5683,7 +5703,10 @@ void Online::QueueLobbyRequest(PeerID from, const std::string& kind, const std::
 
 void Online::SendLobbyRequest(const std::string& kind, const std::string& value) {
     if (IsHosting()) {
-        lobby.Request(0, kind, value, OnlineClockMs());
+        if (kind == "seats")
+            QueueLobbyRequest(online_session->local_player_id, kind, value);
+        else
+            lobby.Request(0, kind, value, OnlineClockMs());
     } else if (IsClient()) {
         Send<OnlineMessages::LobbyRequest>(kind, value);
     }
@@ -5724,6 +5747,7 @@ std::string Online::LobbyPresence() const {
 // Host, main thread: guests' requests, the roster from the session, the snapshot out
 // on a change and once a second (a joiner gets it right away: StateSync)
 void Online::UpdateLobby(SceneGraph* scenegraph) {
+    UpdateParty();
     (void)scenegraph;
     if (lobby.GetState() == Lobby::State::kCamp && camp_input && OnlineClockMs() >= camp_input_due) {
         SendLobbyRequest("input", "");
@@ -5739,8 +5763,18 @@ void Online::UpdateLobby(SceneGraph* scenegraph) {
         lock_guard<mutex> guard(lobby_requests_lock);
         todo.swap(lobby_requests);
     }
+    std::set<PeerID> changed_party;
     for (const auto& r : todo) {
-        lobby.Request(ApiPlayerID(std::get<0>(r)), std::get<1>(r), std::get<2>(r), now);
+        const PeerID from = std::get<0>(r);
+        const auto& kind = std::get<1>(r);
+        const auto& value = std::get<2>(r);
+        if (kind == "seats") {
+            if (value.size() == 1 && value[0] >= '1' && value[0] <= '4' && changed_party.insert(from).second) {
+                ChangeParty(from, value[0] - '0');
+            }
+        } else {
+            lobby.Request(ApiPlayerID(from), kind, value, now);
+        }
     }
 
     std::map<int, int> pings;
@@ -5755,7 +5789,9 @@ void Online::UpdateLobby(SceneGraph* scenegraph) {
         Lobby::Member m;
         m.player = id;
         m.name = ApiPlayerName(id);
-        m.ping = id == 0 ? 0 : (pings.count(id) ? pings[id] : -1);
+        const PlayerID pid = id == 0 ? (PlayerID)-1 : PlayerID(id);
+        const int leader = ApiPlayerID(online_session->player_states.at(pid).Owner(pid));
+        m.ping = leader == 0 ? 0 : (pings.count(leader) ? pings[leader] : -1);
         present.push_back(m);
     }
     bool changed = lobby.UpdateHost(present, now);

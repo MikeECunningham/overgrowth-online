@@ -92,6 +92,14 @@ class Input {
     void AllowControllerInput(bool allow);
 
     int AllocateRemotePlayerInput();
+    void FreeRemotePlayerInput(int id);
+    // Pair by SDL instance, never enumeration order. Hot-plug alone adds no player.
+    void BeginPairing();
+    void CancelPairing();
+    bool Pairing() const { return pairing_; }
+    unsigned PartySize() const { return 1u + (unsigned)party_pads_.size(); }
+    void TrimParty(unsigned seats);
+    void ClearParty();
 
     bool IsKeyDown(const char* name);
 
@@ -162,6 +170,12 @@ class Input {
     void ApplyInjectedInput(PlayerInput& control);
     void MouseMoved(const SDL_Event& event);
     bool controller_lost_ = false;
+    bool pairing_ = false;
+    bool pads_changed_ = false;
+    int leader_pad_ = -1;
+    std::vector<int> party_pads_;
+    bool PairPad(int id);
+    bool IsPartyPad(int id) const;
     float mouse_moved_ = 0.0f;
     uint32_t mouse_moved_at_ = 0;
 

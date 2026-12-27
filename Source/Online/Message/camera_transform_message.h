@@ -33,9 +33,10 @@ class CameraTransformMessage : public OnlineMessageBase {
     vec3 up;
     float x_rotation;
     float y_rotation;
+    uint8_t seat = 0;
 
    public:
-    CameraTransformMessage(vec3 position, vec3 flat_facing, vec3 facing, vec3 up, float x_rotation, float y_rotation);
+    CameraTransformMessage(vec3 position, vec3 flat_facing, vec3 facing, vec3 up, float x_rotation, float y_rotation, uint8_t local_index = 0);
 
     static binn* Serialize(void* object);
     static void Deserialize(void* object, binn* source);

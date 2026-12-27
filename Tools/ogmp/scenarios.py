@@ -1100,3 +1100,19 @@ _camp_scenario("lobby_arena_bots_wake")
 _camp_scenario("lobby_missing_picture")
 _camp_scenario("pause_menu")
 _camp_scenario("gameplay_native")
+
+
+def _local_party(ctx):
+    from .local_party_suite import local_party
+    return local_party(ctx)
+
+
+SCENARIOS["local_party"] = _local_party
+
+
+def _local_four(ctx):
+    from .local_party_suite import local_four
+    return local_four(ctx)
+
+
+SCENARIOS["local_four"] = _local_four

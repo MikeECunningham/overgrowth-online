@@ -59,14 +59,15 @@ std::vector<Possession> AvatarControlManager::GeneratePossessionList() {
                 continue;
             }
 
-            bool is_local = online->IsLocalAvatar(player_state.object_id);
+            bool is_local = online->OwnPlayerCharacter(player_state.object_id);
             int camera_id = -1;
             int controller_id = -1;
 
             if (is_local) {
-                camera_id = 0;
-                controller_id = local_player_index;
-                local_player_index++;
+                // Player states are unordered and can arrive in any order.
+                controller_id = player_state.local_index;
+                camera_id = controller_id;
+                local_player_index = std::max(local_player_index, controller_id + 1);
             } else if (online->IsClient()) {
                 // Another player's avatar on a client: our own virtual slot
                 RemoteSlot slot = ClientRemoteSlot(player_state.object_id);
@@ -100,7 +101,7 @@ std::vector<Possession> AvatarControlManager::GeneratePossessionList() {
     std::vector<ObjectID> unpossessed_avatars = GetUnpossessedAvatars();
 
     for (int i = 0; i < unpossessed_avatars.size(); i++) {
-        if (online->IsClient()) {
+        if (online->IsActive() && (online->IsClient() || local_player_index != 0)) {
             // Not ours and no player's: the host runs it, keep it off our input and camera
             RemoteSlot slot = ClientRemoteSlot(unpossessed_avatars[i]);
             possessions.push_back(Possession(unpossessed_avatars[i], slot.controller_id, slot.camera_id, false));
@@ -109,7 +110,7 @@ std::vector<Possession> AvatarControlManager::GeneratePossessionList() {
 
         int camera_id = 0;
 
-        if (Engine::Instance()->GetSplitScreen()) {
+        if (Engine::Instance()->GetSplitScreen() && !online->IsActive()) {
             camera_id = i;
         }
 
@@ -117,6 +118,27 @@ std::vector<Possession> AvatarControlManager::GeneratePossessionList() {
         local_player_index++;
     }
 
+    // Release virtual input and cameras as soon as their character goes
+    // away. They are indexed by level object IDs, which are reused.
+    for (auto it = client_remote_slots_.begin(); it != client_remote_slots_.end();) {
+        const int input = it->second.controller_id;
+        if (online->IsActive() && std::any_of(possessions.begin(), possessions.end(), [input](const Possession& p) {
+                return p.controller_id == input;
+            })) {
+            ++it;
+        } else {
+            ActiveCameras::Instance()->FreeVirtualCameraInstance(it->second.camera_id);
+            Input::Instance()->FreeRemotePlayerInput(input);
+            it = client_remote_slots_.erase(it);
+        }
+    }
+    // The first conscious local fighter supplies the audio listener. Peer
+    // iteration order need not be the same after a join, respawn or level load.
+    if (online->IsActive() && local_player_index > 1) {
+        std::sort(possessions.begin(), possessions.end(), [](const Possession& a, const Possession& b) {
+            return a.controller_id < b.controller_id;
+        });
+    }
     return possessions;
 }
 
@@ -132,7 +154,7 @@ std::vector<ObjectID> AvatarControlManager::GetUnpossessedAvatars() {
         scenegraph_->GetPlayerCharacterIDs(&num_avatars, avatar_ids, Engine::kMaxAvatars);
 
         for (int i = 0; i < num_avatars; i++) {
-            bool found = online->IsAvatarPossessed(avatar_ids[i]);
+            bool found = online->IsActive() ? online->IsPlayerCharacter(avatar_ids[i]) : online->IsAvatarPossessed(avatar_ids[i]);
 
             if (found == false) {
                 unpossessed_avatars.push_back(avatar_ids[i]);
@@ -200,13 +222,13 @@ void AvatarControlManager::Update() {
             scenegraph_->GetPlayerCharacterIDs(&engine->num_avatars, engine->avatar_ids, Engine::kMaxAvatars);
         }
 
-        // If we're running in multiplayer, disable multiple local avatars for now.
-        // This might change in the future if we want to support local split-screen, then
-        // this has to be called with the number of local players on _this_ client/host,
-        // because this function sets up the bindings between controllers and the indexes of controller
-        // input from 0 to 3.
         if (online->IsActive()) {
-            Input::Instance()->SetUpForXPlayers(1);
+            const unsigned locals = online->LocalPlayerCount();
+            Input::Instance()->SetUpForXPlayers(locals);
+            if (ActiveCameras::NumCameras() < int(locals)) {
+                ActiveCameras::Set(int(locals) - 1);
+                ActiveCameras::Set(0);
+            }
         } else {
             Input::Instance()->SetUpForXPlayers(engine->num_avatars);
         }
@@ -235,6 +257,8 @@ void AvatarControlManager::Update() {
                 avatar->remote = !possession.is_local;
 
                 if (possession.is_local) {
+                    if (online->IsHosting() && possession.controller_id == 0 && !online->IsPlayerCharacter(avatar->GetID()))
+                        online->PossessAvatar(online->online_session->local_player_id, avatar->GetID());
                     // Changing the focused value should only occur if we're playing in split-screen, as it's the only
                     // situation where it's relevant to dynamically shift the audio source, and the underlying reason why
                     // we have this concept in the engine in the first place.
@@ -249,15 +273,11 @@ void AvatarControlManager::Update() {
                             avatar->focused_character = false;
                         }
                     } else {
-                        if (!avatar->focused_character && !focused_character_set && !avatar->remote && Online::Instance()->IsHosting()) {
-                            Online::Instance()->PossessAvatar(Online::Instance()->online_session->local_player_id, avatar->GetID());
-                        }
-
                         // Set the first player controlled avatar as the focused one, this works
                         // in single player because we only expect there to be one controllable
                         // avatar.
-                        avatar->focused_character = !focused_character_set;
-                        focused_character_set = true;
+                        avatar->focused_character = !focused_character_set && (!online->IsActive() || possession.controller_id == 0);
+                        focused_character_set |= avatar->focused_character;
                     }
                 }
 

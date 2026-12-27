@@ -168,7 +168,7 @@ void RoundStrip(JSONValue s, float cx, float width) {
         return;
     }
     bool teams = sides >= 2;
-    int count = teams ? sides : min(3, int(rows.size()));
+    int count = teams ? sides : min(GetLocalViewCount() > 1 ? 4 : 3, int(rows.size()));
     if(count == 0) return;
     float block = min(teams ? 274.0f : 370.0f, width / count);
     array<int> order;
@@ -188,6 +188,10 @@ void RoundStrip(JSONValue s, float cx, float width) {
             ++total;
             pts = rows[j]["points"].asInt();
             if(arena_self >= 0 && arena_ids[j] == arena_self) own = true;
+            if(GetLocalViewCount() > 1 && MovementObjectExists(arena_ids[j])) {
+                MovementObject@ m = ReadCharacterID(arena_ids[j]);
+                if(m.controlled && !m.remote) own = true;
+            }
         }
         Panel(vec2(x+4, 92), vec2(block-8, 70), arena_ink);
         Accent(vec2(x+4, 92), vec2(block-8, own ? 8 : 4), own ? arena_gold : tint);
@@ -252,7 +256,7 @@ void DrawScoreboard(JSONValue s, float cx, float cy, float w) {
 void RebuildArena() {
     ArenaCanvas();
     float cx = screenMetrics.GUISpace.x * 0.5f, cy = screenMetrics.GUISpace.y * 0.5f;
-    float width = min(1120.0f, cx * 1.12f);
+    float width = GetLocalViewCount() > 1 ? min(1480.0f, cx * 1.32f) : min(1120.0f, cx * 1.12f);
     if(arena_ids.length() > 0) RoundStrip(arena_state, cx, width);
     if(arena_tab && arena_ids.length() > 0) {
         float board = LadderSnapshot() ? min(cx * 0.72f, 960.0f) : min(cx * 1.25f, 1056.0f);

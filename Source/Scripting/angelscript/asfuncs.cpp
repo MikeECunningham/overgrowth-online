@@ -1661,6 +1661,7 @@ void Attach3DMathFuncs(ASContext* context) {
 }
 
 #include "Graphics/camera.h"
+#include <Graphics/local_viewport.h>
 
 Camera* GetCamera(int* id) { return (*id == -1 ? ActiveCameras::Get() : ActiveCameras::GetCamera(*id)); }
 
@@ -1704,7 +1705,7 @@ static void AS_MetaCameraLookAt(int* camera_id, vec3 val) { GetCamera(camera_id)
 
 static void AS_MetaCameraSetFOV(int* camera_id, float val) { GetCamera(camera_id)->SetFOV(val); }
 
-static float AS_MetaCameraGetFOV(int* camera_id, float val) { return GetCamera(camera_id)->GetFOV(); }
+static float AS_MetaCameraGetFOV(int* camera_id) { return GetCamera(camera_id)->GetFOV(); }
 
 static bool AS_MetaCameraGetAutoCamera(int* camera_id) { return GetCamera(camera_id)->GetAutoCamera(); }
 
@@ -1760,6 +1761,29 @@ void AttachScreenWidth(ASContext* context) {
 }
 
 static int zero_camera_id = -1;
+
+static unsigned AS_LocalViewCount() {
+    return Engine::Instance()->LocalViewCount();
+}
+
+// Normalized top-left position and size in the full window, in controller order.
+static vec4 AS_LocalViewport(unsigned index) {
+    const auto cell = LocalViewports::ForPlayer(index, AS_LocalViewCount());
+    return vec4(cell.left, 1.0f - cell.top, cell.right - cell.left, cell.top - cell.bottom);
+}
+
+static int* AS_LocalCamera(unsigned index) {
+    // The script type wraps a stable reference to a camera index. A level
+    // transition can briefly leave a player without their gameplay camera.
+    static int indices[kLocalPlayers] = {0, 1, 2, 3};
+    const unsigned count = AS_LocalViewCount();
+    if (count <= 1 || index >= count || index >= kLocalPlayers ||
+        !ActiveCameras::GetCamera(indices[index])) {
+        return &zero_camera_id;
+    }
+    return &indices[index];
+}
+
 void AttachMovementObjectCamera(ASContext* context, MovementObject* mo) {
     context->RegisterObjectType("Camera", 0, asOBJ_REF | asOBJ_NOHANDLE);
     context->RegisterObjectMethod("Camera", "vec3 &GetTint()", asFUNCTION(ASGetTint), asCALL_CDECL_OBJFIRST);
@@ -1798,6 +1822,9 @@ void AttachMovementObjectCamera(ASContext* context, MovementObject* mo) {
 
     context->DocsCloseBrace();
     context->RegisterGlobalProperty("Camera camera", mo ? &mo->camera_id : &zero_camera_id);
+    context->RegisterGlobalFunction("uint GetLocalViewCount()", asFUNCTION(AS_LocalViewCount), asCALL_CDECL);
+    context->RegisterGlobalFunction("vec4 GetLocalViewport(uint)", asFUNCTION(AS_LocalViewport), asCALL_CDECL);
+    context->RegisterGlobalFunction("Camera &GetLocalCamera(uint)", asFUNCTION(AS_LocalCamera), asCALL_CDECL);
     context->RegisterGlobalFunction("bool GetSplitscreen()", asFUNCTION(GetSplitscreen), asCALL_CDECL);
     context->RegisterGlobalFunction("int GetBloodLevel()", asFUNCTION(GetBloodLevel), asCALL_CDECL);
     context->RegisterGlobalFunction("const vec3 &GetBloodTint()", asFUNCTION(GetBloodTint), asCALL_CDECL);

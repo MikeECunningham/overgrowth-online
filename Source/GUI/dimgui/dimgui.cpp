@@ -2093,7 +2093,8 @@ void DrawImGuiCameraPreview(Engine* engine, SceneGraph* scenegraph_, Graphics* g
                 graphics->startDraw(vec2(top_left[0], top_left[1]),
                                     vec2(bottom_right[0], bottom_right[1]),
                                     Graphics::kWindow);
-                ActiveCameras::Set(2);
+                const int previous_camera = ActiveCameras::GetID();
+                ActiveCameras::SetPreview();
                 ActiveCameras::Get()->SetFlags(Camera::kPreviewCamera);
 
                 // Apply camera object settings to camera
@@ -2141,6 +2142,7 @@ void DrawImGuiCameraPreview(Engine* engine, SceneGraph* scenegraph_, Graphics* g
 
                 ((PlaceholderObject*)cam_object)->SetVisible(true);
                 cam_object->editor_visible = true;
+                ActiveCameras::Set(previous_camera);
                 graphics->SetMediaMode(media_mode);
                 PopGPUProfileRange();
             }

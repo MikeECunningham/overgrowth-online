@@ -249,7 +249,16 @@ void Update() {
     BoardSpace(false);
 }
 
+string local_status;
+
 void CampUpdate() {
+    if(picker == "people") {
+        string status = Online_CampAction("locals", 0, "status");
+        if(status != local_status) {
+            local_status = status;
+            ui_dirty = true;
+        }
+    }
     ReadyShortcut();
     UpdateFire();
     if(picker == "presets") preset_name.Update();
@@ -1370,6 +1379,15 @@ void CampField(vec2 at, bool secret) {
     root.addFloatingElement(field, "camp_field", at, 6);
 }
 
+int LocalPartySize(JSONValue &in lobby) {
+    if(!lobby["local_players"].asBool()) return 1;
+    int seats = 0;
+    JSONValue list = lobby["roster"];
+    for(uint i = 0; i < list.size(); ++i)
+        if(list[i]["leader"].asInt() == OwnID()) ++seats;
+    return seats;
+}
+
 void PeoplePanel(float W, JSONValue lobby) {
     vec2 at(W*0.5f - 840, 195);
     Panel(at, vec2(1680, 1020), kPanel);
@@ -1383,6 +1401,8 @@ void PeoplePanel(float W, JSONValue lobby) {
     }
     Text(waiting ? "Waiting for entry" : "Camp members", board_head_font, at + vec2(55, 45));
     if(!waiting && host) CampField(at + vec2(650, 36), false);
+    bool local_players = !waiting && lobby["local_players"].asBool();
+    bool watching = false;
     int pages = max(1, (int(list.size())+6)/7);
     picker_page = min(max(0,picker_page),pages-1);
     for(int i = 0; i < 7; ++i) {
@@ -1392,10 +1412,19 @@ void PeoplePanel(float W, JSONValue lobby) {
         int id = m["id"].asInt();
         vec2 row = at + vec2(55, 135 + i*104);
         Text(CampShort(m["name"].asString(), 15), board_text_font, row + vec2(0, 23));
+        if(!waiting && id == OwnID()) watching = m["spectator"].asBool();
         if(waiting) {
             Text(m["ping"].asInt() + " ms   Mods OK", board_dim_font, row + vec2(465, 25));
             Button("Let in", "accept " + id, row + vec2(895, 0), 300);
             Button("Decline", "decline " + id, row + vec2(1225, 0), 330);
+        } else if(local_players && id != m["leader"].asInt()) {
+            bool mine = m["leader"].asInt() == OwnID();
+            string label = mine ? "Your party" : "Local player";
+            if(m["team"].asInt() > 0) label += "   /   Team " + m["team"].asInt();
+            Text(label, board_dim_font, row + vec2(540, 26));
+            JSONValue card = lobby["card"];
+            if(mine && card["mode"].asString() == "arena" && card["teams"].asInt() > 1)
+                Button("Switch side", "local_team " + id, row + vec2(1200, 0), 360, !card["locked"].asBool());
         } else if(id != OwnID()) {
             Button(Online_CampAction("muted", id, "") == "" ? "Mute" : "Unmute", "mute " + id, row + vec2(520, 0), 235);
             if(host) {
@@ -1409,6 +1438,15 @@ void PeoplePanel(float W, JSONValue lobby) {
     if(pages > 1) {
         Button("Prev", "pick_page -1", at + vec2(60, 890), 210, picker_page > 0);
         Button("Next", "pick_page 1", at + vec2(300, 890), 210, picker_page+1 < pages);
+    }
+    if(local_players && !watching) {
+        int seats = LocalPartySize(lobby);
+        bool pairing = local_status.findFirst("Press") == 0;
+        bool free = int(list.size()) - lobby["spectators"].asInt() < lobby["limit"].asInt();
+        bool busy = local_status == "Waiting for the host";
+        if(local_status != "") Text(local_status, board_dim_font, at + vec2(550, 836));
+        Button(pairing ? "Cancel" : "Add pad", pairing ? "local_cancel" : "local_add", at + vec2(550, 890), 280, pairing || (free && !busy && seats < 4));
+        Button("Remove pad", "local_remove", at + vec2(860, 890), 310, seats > 1 && !busy && !pairing);
     }
     Button("Close", "pick_close", at + vec2(1200, 890), 395);
 }
@@ -1529,7 +1567,8 @@ void BuildBoard() {
     int ready_count = 0;
     int playing = 0;
     bool watching = false;
-    bool can_watch = lobby["spectators"].asInt() < lobby["spectator_limit"].asInt();
+    bool party = LocalPartySize(lobby) > 1;
+    bool can_watch = !party && lobby["spectators"].asInt() < lobby["spectator_limit"].asInt();
     string host_name = "";
     for(uint i = 0; i < roster.size(); ++i) {
         if(roster[i]["id"].asInt() == OwnID()) watching = roster[i]["spectator"].asBool();
@@ -1608,7 +1647,7 @@ void BuildBoard() {
         string name = m["name"].asString();
         name = CampShort(name, 11);
         IMText@ name_text = Text(name, board_name_font, row + vec2(66.0f, -4.0f));
-        if(m["id"].asInt() == OwnID()) {
+        if(m["id"].asInt() == OwnID() || (lobby["local_players"].asBool() && m["leader"].asInt() == OwnID())) {
             name_text.setColor(kGold);
         }
         string side = m["host"].asBool() ? "host" : (m["ping"].asInt() >= 0 ? m["ping"].asInt() + " ms" : "");
@@ -1682,7 +1721,7 @@ void BuildBoard() {
             bool free = int(roster.size()) - lobby["spectators"].asInt() < lobby["limit"].asInt();
             Button(watching ? "Join players" : "Spectate", "role", vec2(70,H-325), 420, watching ? free : can_watch);
         }
-        if(!watching) Button(own_ready ? "Not ready" : "Ready", own_ready ? "unready" : "ready", bottom - vec2(host ? 470.0f : 230.0f, 0.0f), 460.0f);
+        if(!watching) Button(own_ready ? "Not ready" : (party ? "Ready party" : "Ready"), own_ready ? "unready" : "ready", bottom - vec2(host ? 470.0f : 230.0f, 0.0f), 460.0f);
         if(host) {
             bool all = ready_count == playing && card_title != "Not chosen yet";
             Button(all ? "Start" : "Force start", all ? "start" : "force_start", bottom + vec2(20.0f, 0.0f), 460.0f,
@@ -1809,6 +1848,15 @@ void HandleMessage(IMMessage@ message) {
             next_sit = the_time + 0.2f;
         }
         ui_dirty = true;
+    } else if(name == "local_add" || name == "local_remove" || name == "local_cancel") {
+        Online_CampAction("locals", 0, name.substr(6));
+        ui_dirty = true;
+    } else if(name == "local_team" && parts.length() == 2 && card["teams"].asInt() > 1) {
+        JSONValue members = info["roster"];
+        for(uint k = 0; k < members.size(); ++k) {
+            if(members[k]["id"].asInt() != atoi(parts[1])) continue;
+            Online_LobbyRequest("local_team", parts[1] + ":" + (members[k]["team"].asInt()%card["teams"].asInt()+1));
+        }
     } else if(name == "access" || name == "people" || name == "queue") {
         camp_field.ClearText();
         picker = name;
@@ -1926,6 +1974,7 @@ void HandleMessage(IMMessage@ message) {
         picker_page = 0;
         ui_dirty = true;
     } else if(name == "pick_close") {
+        if(picker == "people") Online_CampAction("locals", 0, "cancel");
         preset_name.Deactivate();
         picker = "";
         ui_dirty = true;
