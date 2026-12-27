@@ -59,6 +59,20 @@ void RemovePath(const char* path, PathFlags type);
 void SetBeforeModPathsChange(void (*before)());
 
 bool CheckFileAccess(const char* path);
+
+// Stack scratch for one synchronous batch of sibling assets. Remembers
+// absent parent directories, never which mod supplied a particular file.
+class SiblingFiles {
+    struct Folder {
+        std::string root;
+        bool missing;
+    };
+    std::string parent;
+    std::vector<Folder> folders;
+
+   public:
+    bool Find(const std::string& path, char (&out)[kPathSize], ModID* owner = nullptr);
+};
 bool FileExists(const Path& path);
 bool FileExists(const char* path, PathFlagsBitfield flags);
 bool FileExists(const std::string& path, PathFlagsBitfield flags);

@@ -738,9 +738,10 @@ bool WOLFIRE_SIMPLIFY::SimplifyMorphLOD(const SimplifyModelInput &model_input, M
                     tex_indice = reverse_tex_parents[tex_indice];
                 }
             }
+            // No caller consumes the collapse history beyond the last LOD.
+            if (++curr_lod == lod_levels) break;
             last_lod_model = working_model;
             tri_threshold /= 2;
-            ++curr_lod;
         }
         HalfEdge *lowest_err_edge = heap.begin()->edge;
         if (lowest_err_edge->valid) {

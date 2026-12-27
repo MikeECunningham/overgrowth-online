@@ -35,6 +35,8 @@
 #include <Graphics/shaders.h>
 #include <Graphics/textures.h>
 #include <Graphics/models.h>
+#include <Graphics/mesh_topology.h>
+#include <set>
 #include <Graphics/particles.h>
 #include <Graphics/sky.h>
 #include <Graphics/palette.h>
@@ -63,6 +65,7 @@
 #include <Physics/physics.h>
 
 #include <Asset/Asset/skeletonasset.h>
+#include <Asset/Asset/actorfile.h>
 #include <Asset/Asset/fzx_file.h>
 #include <Asset/Asset/material.h>
 #include <Asset/Asset/attacks.h>
@@ -93,6 +96,7 @@
 #include <Online/online_datastructures.h>
 
 #include <Compat/fileio.h>
+#include <Compat/compat.h>
 #include <Logging/logdata.h>
 #include <Utility/assert.h>
 #include <Threading/thread_sanity.h>
@@ -104,7 +108,14 @@
 
 #include <tinyxml.h>
 
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <forward_list>
+#include <future>
+#include <memory>
 #include <cmath>
 #include <sstream>
 #include <cmath>
@@ -153,6 +164,58 @@ const std::vector<mat4>& RiggedObject::GetViewBones() const {
     return display_bone_matrices;
 }
 
+// Share only the immutable bind pose. Keep each actor's deformation and fur state private.
+struct RigSkin {
+    explicit RigSkin(int model) : id(model),
+                                  bone_ids(V_MIBIBYTE, kVBOFloat | kVBOStatic),
+                                  bone_weights(V_MIBIBYTE, kVBOFloat | kVBOStatic) {}
+    ~RigSkin() { Models::Instance()->DeleteModel(id); }
+    RigSkin(const RigSkin&) = delete;
+    RigSkin& operator=(const RigSkin&) = delete;
+
+    int id;
+    VBORingContainer bone_ids, bone_weights;
+};
+
+namespace {
+using SkinKey = std::pair<int, int>;
+std::map<SkinKey, std::vector<std::weak_ptr<RigSkin>>> live_skins;
+
+template <typename T>
+bool SameData(const std::vector<T>& a, const std::vector<T>& b) {
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+}
+
+bool SameSkin(const Model& a, const Model& b) {
+    return SameData(a.bone_ids, b.bone_ids) && SameData(a.bone_weights, b.bone_weights) &&
+           SameData(a.faces, b.faces) && SameData(a.vertices, b.vertices) &&
+           SameData(a.normals, b.normals) && SameData(a.face_normals, b.face_normals) &&
+           SameData(a.tangents, b.tangents) && SameData(a.bitangents, b.bitangents) &&
+           SameData(a.tex_coords, b.tex_coords) && SameData(a.tex_coords2, b.tex_coords2) &&
+           SameData(a.aux, b.aux);
+}
+
+std::shared_ptr<RigSkin> BindSkin(int source, int lod, int model) {
+    auto& choices = live_skins[{source, lod}];
+    auto* models = Models::Instance();
+    const Model& fresh = models->GetModel(model);
+    for (auto it = choices.begin(); it != choices.end();) {
+        auto skin = it->lock();
+        if (!skin) {
+            it = choices.erase(it);
+        } else if (SameSkin(fresh, models->GetModel(skin->id))) {
+            models->DeleteModel(model);
+            return skin;
+        } else {
+            ++it;
+        }
+    }
+    auto skin = std::make_shared<RigSkin>(model);
+    choices.push_back(skin);
+    return skin;
+}
+}  // namespace
+
 RiggedObject::RiggedObject() : static_char(false),
                                primary_weapon_id(-1),
                                total_rotation(0.0f),
@@ -174,8 +237,6 @@ RiggedObject::RiggedObject() : static_char(false),
                                water_cube_expand("character_accumulate #EXPAND"),
                                update_camera_pos(true) {
     for (int i = 0; i < kLodLevels; i++) {
-        transform_vec_vbo0[i] = new VBORingContainer(V_MIBIBYTE, kVBOFloat | kVBODynamic);
-        transform_vec_vbo1[i] = new VBORingContainer(V_MIBIBYTE, kVBOFloat | kVBODynamic);
         transform_vec_vbo2[i] = new VBORingContainer(V_MIBIBYTE, kVBOFloat | kVBODynamic);
         tex_transform_vbo[i] = new VBORingContainer(V_MIBIBYTE, kVBOFloat | kVBODynamic);
         need_vbo_update[i] = true;
@@ -215,8 +276,11 @@ RiggedObject::~RiggedObject() {
     free(simd_bone_mats);
 #endif
 #endif
-    for (int i : model_id) {
-        Models::Instance()->DeleteModel(i);
+    for (int i = 0; i < kLodLevels; ++i) {
+        if (skins[i])
+            skins[i].reset();
+        else
+            Models::Instance()->DeleteModel(model_id[i]);
     }
     for (auto& morph_target : morph_targets) {
         morph_target.Dispose();
@@ -228,8 +292,6 @@ RiggedObject::~RiggedObject() {
     // vel_vbo.is_valid = false;
 
     for (int i = 0; i < kLodLevels; i++) {
-        delete transform_vec_vbo0[i];
-        delete transform_vec_vbo1[i];
         delete transform_vec_vbo2[i];
         delete tex_transform_vbo[i];
     }
@@ -1099,12 +1161,12 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
             PROFILER_GPU_ZONE(g_profiler_ctx, "Fill dynamic vbos");
             int model_num_verts = model->vertices.size() / 3;
             int fur_model_num_verts = fur_model.vertices.size() / 3;
-            if (!transform_vec_vbo0[lod_level]->valid()) {
-                transform_vec_vbo0[lod_level]->SetHint(model_num_verts * 4 * sizeof(GLfloat), kVBOStatic);
-                transform_vec_vbo0[lod_level]->Fill(model_num_verts * 4 * sizeof(GLfloat), &model->bone_ids[0]);
+            if (!skins[lod_level]->bone_ids.valid()) {
+                skins[lod_level]->bone_ids.SetHint(model_num_verts * 4 * sizeof(GLfloat), kVBOStatic);
+                skins[lod_level]->bone_ids.Fill(model_num_verts * 4 * sizeof(GLfloat), &model->bone_ids[0]);
 
-                transform_vec_vbo1[lod_level]->SetHint(model_num_verts * 4 * sizeof(GLfloat), kVBOStatic);
-                transform_vec_vbo1[lod_level]->Fill(model_num_verts * 4 * sizeof(GLfloat), &model->bone_weights[0]);
+                skins[lod_level]->bone_weights.SetHint(model_num_verts * 4 * sizeof(GLfloat), kVBOStatic);
+                skins[lod_level]->bone_weights.Fill(model_num_verts * 4 * sizeof(GLfloat), &model->bone_weights[0]);
             }
             if (fur_model.faces.size() > 0 && !fur_transform_vec_vbo0.valid()) {
                 fur_transform_vec_vbo0.SetHint(fur_model_num_verts * 4 * sizeof(GLfloat), kVBOStatic);
@@ -1114,7 +1176,7 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
                 fur_transform_vec_vbo1.Fill(fur_model_num_verts * 4 * sizeof(GLfloat), &fur_model.bone_weights[0]);
             }
             transform_vec_vbo2[lod_level]->SetHint(model_num_verts * 3 * sizeof(GLfloat), kVBODynamic);
-            transform_vec_vbo2[lod_level]->Fill(model_num_verts * 3 * sizeof(GLfloat), &model->morph_transform_vec[0]);
+            transform_vec_vbo2[lod_level]->Fill(model_num_verts * 3 * sizeof(GLfloat), &deformations[lod_level].positions[0]);
 
             static std::vector<float> vel;
             vel.resize(model_num_verts * 3);
@@ -1159,11 +1221,11 @@ void RiggedObject::DrawRiggedObject(const mat4& proj_view_matrix, Object::DrawTy
                 PROFILER_ZONE(g_profiler_ctx, "tex_transform_vbo");
                 if (lod_level == 0) {
                     tex_transform_vbo[lod_level]->SetHint(model_num_verts * 2 * sizeof(GLfloat), kVBODynamic);
-                    tex_transform_vbo[lod_level]->Fill(model_num_verts * 2 * sizeof(GLfloat), &model->tex_transform_vec[0]);
+                    tex_transform_vbo[lod_level]->Fill(model_num_verts * 2 * sizeof(GLfloat), &deformations[lod_level].uv[0]);
                 } else {
                     // Was static
                     tex_transform_vbo[lod_level]->SetHint(model_num_verts * 2 * sizeof(GLfloat), kVBOStatic);
-                    tex_transform_vbo[lod_level]->Fill(model_num_verts * 2 * sizeof(GLfloat), &model->tex_transform_vec[0]);
+                    tex_transform_vbo[lod_level]->Fill(model_num_verts * 2 * sizeof(GLfloat), &deformations[lod_level].uv[0]);
                 }
             }
             if (lod_level == 0 && fur_model.faces.size() != 0) {
@@ -1756,68 +1818,320 @@ bool BoneInfoIDSort(const BoneInfo& a, const BoneInfo& b) {
 bool BoneInfoWeightSort(const BoneInfo& a, const BoneInfo& b) {
     return a.weight > b.weight;
 }
-void ApplyNewEdgeCollapseToModel(const Model& base_model,
-                                 Model& model,
-                                 const WOLFIRE_SIMPLIFY::SimplifyModel& sm,
-                                 const WOLFIRE_SIMPLIFY::ParentRecordListVec& vert_parent,
-                                 const WOLFIRE_SIMPLIFY::ParentRecordListVec& tex_parent) {
-    std::vector<float> sm_vertices(sm.vertices.size());
-    std::vector<float> sm_tex_coords(sm.tex_coords.size());
-    for (auto parents : vert_parent) {
-        float total[3];
-        for (float& j : total) {
-            j = 0.0f;
+// The seam merge, optimized vertex order and parent lists are common to
+// every expression on the body. Project only surviving vertices and keep
+// the original summation order (including nonpositive UV weights).
+template <int Width>
+class MorphGather {
+    struct Range {
+        size_t first = 0, last = 0;
+    };
+    std::vector<Range> outputs;
+    std::vector<WOLFIRE_SIMPLIFY::ParentRecord> weights;
+
+   public:
+    MorphGather(const Model& model, const WOLFIRE_SIMPLIFY::ParentRecordListVec& groups,
+                const std::vector<int>& originals, const std::vector<int>& indices) {
+        std::vector<Range> lookup(originals.size());
+        weights.reserve(originals.size());
+        for (auto& parents : groups) {
+            Range r;
+            r.first = weights.size();
+            for (auto& pr : parents) {
+                if (Width == 2 || pr.weight > 0.0f)
+                    weights.push_back({originals[pr.id], pr.weight});
+            }
+            r.last = weights.size();
+            for (auto& pr : parents) lookup[pr.id] = r;
         }
-        for (auto& parent : parents) {
-            WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
-            if (pr.weight > 0.0f) {
-                int parent_vert = sm.old_vert_id[pr.id];
-                int parent_vert_index = parent_vert * 3;
-                for (int j = 0; j < 3; ++j) {
-                    total[j] += base_model.vertices[parent_vert_index + j] * pr.weight;
+        outputs.reserve(model.optimize_vert_reorder.size());
+        for (int v : model.optimize_vert_reorder)
+            outputs.push_back(lookup[indices[model.precollapse_vert_reorder[v]]]);
+    }
+
+    void Apply(const std::vector<float>& in, std::vector<float>& out) const {
+        size_t dest = 0;
+        for (auto& r : outputs) {
+            float total[Width] = {};
+            for (size_t j = r.first; j < r.last; ++j) {
+                const auto& pr = weights[j];
+                for (int c = 0; c < Width; ++c) total[c] += in[pr.id * Width + c] * pr.weight;
+            }
+            for (float v : total) out[dest++] = v;
+        }
+    }
+};
+}  // namespace
+
+namespace {
+// The reduction pass needs only bind-pose geometry. Its private input owns
+// every byte. In particular a vector reallocation in Models cannot reach it.
+struct ReducedMesh {
+    static constexpr int count = 4;
+    WOLFIRE_SIMPLIFY::MorphModel lod[count];
+    WOLFIRE_SIMPLIFY::ParentRecordListVec vertices[count], uvs[count];
+};
+
+WOLFIRE_SIMPLIFY::SimplifyModelInput ReductionInput(const Model& model) {
+    WOLFIRE_SIMPLIFY::SimplifyModelInput input;
+    const auto count = model.faces.size();
+    input.vertices.reserve(count * 3);
+    input.tex_coords.reserve(count * 2);
+    input.old_vert_id.reserve(count);
+    input.old_tex_id.reserve(count);
+    for (size_t face : model.faces) {
+        if (face >= model.vertices.size() / 3 || face >= model.tex_coords.size() / 2) return {};
+        for (int i = 0; i < 3; ++i) input.vertices.push_back(model.vertices[face * 3 + i]);
+        for (int i = 0; i < 2; ++i) input.tex_coords.push_back(model.tex_coords[face * 2 + i]);
+        input.old_vert_id.push_back(int(face));
+        input.old_tex_id.push_back(int(face));
+    }
+    return input;
+}
+
+std::unique_ptr<ReducedMesh> ReduceMesh(const WOLFIRE_SIMPLIFY::SimplifyModelInput& input) {
+    if (input.vertices.empty()) return {};
+    std::unique_ptr<ReducedMesh> mesh(new ReducedMesh());
+    if (!WOLFIRE_SIMPLIFY::SimplifyMorphLOD(input, mesh->lod, mesh->vertices, mesh->uvs,
+                                            ReducedMesh::count)) return {};
+    return mesh;
+}
+
+using ReductionJob = std::future<std::unique_ptr<ReducedMesh>>;
+
+void StitchFur(int model, int coat, Model& output, std::vector<int>* links);
+
+// Only the copied geometry enters the worker. Script, model registry, and
+// graphics operations stay on the loading thread.
+ReductionJob BeginReduction(const Model& base) {
+    if (!Jobs::WorkerCount()) return {};
+    auto input = ReductionInput(base);
+    if (input.vertices.empty()) return {};
+    try {
+        return std::async(std::launch::async, [mesh = std::move(input)] { return ReduceMesh(mesh); });
+    } catch (const std::system_error&) {
+        return {};  // inline fallback in Prepare
+    }
+}
+}  // namespace
+
+namespace {
+struct ExpressionStorage {
+    // Finish after the last cache read/write. A multi-step expression
+    // interpolates into its own mesh and reads the children as inputs.
+    void Finish(MorphTarget& morph, bool child = false) {
+        const bool input = morph.morph_targets.empty() && !morph.model_copy[0] && morph.model_id[0] >= 0;
+        for (int i = 0; i < 4; ++i) {
+            // Dense masks build the sparse indices of the top-level blend.
+            std::vector<char>().swap(morph.verts_modified[i]);
+            std::vector<char>().swap(morph.tc_modified[i]);
+            if (child) {
+                std::vector<int>().swap(morph.modified_verts[i]);
+                std::vector<int>().swap(morph.modified_tc[i]);
+            }
+            int& id = morph.model_id[i];
+            if (input && i && morph.model_copy[i] && id >= 0) {
+                id = Models::Instance()->ShareExpression(morph.model_id[0], i, id);
+            }
+        }
+        for (auto& part : morph.morph_targets) Finish(part, true);
+    }
+};
+}  // namespace
+
+namespace {
+// The detail builder borrows only model handles and morph data. It doesn't
+// need a scene object, an animation controller, a physics world or a script.
+struct DetailMesh {
+    int (&model_id)[4];
+    std::vector<MorphTarget>& morph_targets;
+
+    void Prepare(const CharacterRef& character, const std::string& mesh_name, int source,
+                 unsigned short rig_checksum, const char* path, ReductionJob job);
+    void SaveSimplificationCache(const std::string& path, unsigned short rig_checksum);
+    bool ReadSimplificationCache(const char* path, unsigned short rig_checksum);
+};
+
+void DetailMesh::Prepare(const CharacterRef& char_ref, const std::string& mesh_name, int the_model_id,
+                         unsigned short rig_checksum, const char* lod_path, ReductionJob reduction) {
+    const std::vector<MorphInfo>& morphs = char_ref->GetMorphs();
+    MorphSource source;
+    for (const auto& morph : morphs) {
+        MorphTarget mt;
+        mt.Load(mesh_name, the_model_id, source, morph.label, morph.num_steps);
+        morph_targets.push_back(std::move(mt));
+    }
+
+    const std::string& morph_path = char_ref->GetPermanentMorphPath();
+    if (!morph_path.empty() && FileExists(morph_path.c_str(), kDataPaths | kModPaths)) {
+        MorphTarget mt;
+        mt.Load(mesh_name, the_model_id, source, morph_path, 1, true);
+        mt.name = "permanent";
+        mt.script_weight_weight = 1.0f;
+        mt.script_weight = 1.0f;
+        morph_targets.push_back(mt);
+    }
+    if (!lod_path || !ReadSimplificationCache(lod_path, rig_checksum)) {
+        const Model& base_model = Models::Instance()->GetModel(model_id[0]);
+        auto reduced = reduction.valid() ? reduction.get() : ReduceMesh(ReductionInput(base_model));
+        if (reduced) {
+            std::vector<BoneInfo> bone_info_accumulate;
+            std::vector<vec4> bone_id;
+            std::vector<vec4> bone_weight;
+
+            for (int lod_index = 1; lod_index < 4; ++lod_index) {
+                model_id[lod_index] = Models::Instance()->AddModel();
+                Model& model = Models::Instance()->GetModel(model_id[lod_index]);
+                auto& sm = reduced->lod[lod_index].model;
+                const auto& vert_parent = reduced->vertices[lod_index - 1];
+                const auto& tex_parent = reduced->uvs[lod_index - 1];
+                bone_id.clear();
+                bone_weight.clear();
+                bone_id.resize(sm.vertices.size() / 3, 0.0f);
+                bone_weight.resize(sm.vertices.size() / 3, 0.0f);
+                for (const auto& parents : vert_parent) {
+                    float total[3];
+                    bone_info_accumulate.clear();
+                    for (float& j : total) {
+                        j = 0.0f;
+                    }
+                    for (auto& parent : parents) {
+                        WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
+                        if (pr.weight > 0.0f) {
+                            int parent_vert = sm.old_vert_id[pr.id];
+                            int parent_vert_index = parent_vert * 3;
+                            for (int j = 0; j < 3; ++j) {
+                                total[j] += base_model.vertices[parent_vert_index + j] * pr.weight;
+                            }
+                            for (int j = 0; j < 4; ++j) {
+                                BoneInfo bi;
+                                bi.id = (int)base_model.bone_ids[parent_vert][j];
+                                bi.weight = base_model.bone_weights[parent_vert][j] * pr.weight;
+                                if (bi.weight > 0.0f) {
+                                    bone_info_accumulate.push_back(bi);
+                                }
+                            }
+                        }
+                    }
+                    // Merge duplicates
+                    std::sort(bone_info_accumulate.begin(), bone_info_accumulate.end(), BoneInfoIDSort);
+                    if (!bone_info_accumulate.empty()) {
+                        int last_unique = 0;
+                        for (int i = 1, len = bone_info_accumulate.size(); i < len; ++i) {
+                            BoneInfo& bi = bone_info_accumulate[i];
+                            BoneInfo& unique_bi = bone_info_accumulate[last_unique];
+                            if (bi.id == unique_bi.id) {
+                                unique_bi.weight += bi.weight;
+                            } else {
+                                ++last_unique;
+                                bone_info_accumulate[last_unique] = bi;
+                            }
+                        }
+                        bone_info_accumulate.resize(last_unique + 1);
+                    }
+                    // Only use most-weighted 4 bones
+                    std::sort(bone_info_accumulate.begin(), bone_info_accumulate.end(), BoneInfoWeightSort);
+                    if (bone_info_accumulate.size() > 4) {
+                        bone_info_accumulate.resize(4);
+                    }
+                    // Normalize weights to add up to 1.0
+                    float total_weight = 0.0f;
+                    for (auto& bi : bone_info_accumulate) {
+                        total_weight += bi.weight;
+                    }
+                    if (total_weight != 0.0f) {
+                        for (auto& bi : bone_info_accumulate) {
+                            bi.weight /= total_weight;
+                        }
+                    }
+                    for (auto& parent : parents) {
+                        WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
+                        int parent_vert_index = pr.id * 3;
+                        for (int j = 0; j < 3; ++j) {
+                            sm.vertices[parent_vert_index + j] = total[j];
+                        }
+                        for (int j = 0, len = bone_info_accumulate.size(); j < len; ++j) {
+                            bone_id[pr.id][j] = (float)bone_info_accumulate[j].id;
+                            bone_weight[pr.id][j] = bone_info_accumulate[j].weight;
+                        }
+                    }
+                }
+                for (const auto& parents : tex_parent) {
+                    float total[2];
+                    for (float& j : total) {
+                        j = 0.0f;
+                    }
+                    for (auto& parent : parents) {
+                        WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
+                        int parent_tex_index = sm.old_tex_id[pr.id] * 2;
+                        for (int j = 0; j < 2; ++j) {
+                            total[j] += base_model.tex_coords[parent_tex_index + j] * pr.weight;
+                        }
+                    }
+                    for (auto& parent : parents) {
+                        WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
+                        int parent_tex_index = pr.id * 2;
+                        for (int j = 0; j < 2; ++j) {
+                            sm.tex_coords[parent_tex_index + j] = total[j];
+                        }
+                    }
+                }
+                int num_indices = sm.vert_indices.size();
+                for (int i = 0; i < num_indices; ++i) {
+                    int vert_index = sm.vert_indices[i] * 3;
+                    for (int j = 0; j < 3; ++j) {
+                        model.vertices.push_back(sm.vertices[vert_index + j]);
+                    }
+                    model.bone_ids.push_back(bone_id[sm.vert_indices[i]]);
+                    model.bone_weights.push_back(bone_weight[sm.vert_indices[i]]);
+                    int tex_index = sm.tex_indices[i] * 2;
+                    for (int j = 0; j < 2; ++j) {
+                        model.tex_coords.push_back(sm.tex_coords[tex_index + j]);
+                    }
+                    model.faces.push_back(i);
+                }
+
+                model.RemoveDuplicatedVerts();
+                model.RemoveDegenerateTriangles();
+                model.OptimizeTriangleOrder();
+                model.OptimizeVertexOrder();
+
+                int model_num_verts = model.vertices.size() / 3;
+
+                MorphGather<3> positions(model, vert_parent, sm.old_vert_id, sm.vert_indices);
+                MorphGather<2> uvs(model, tex_parent, sm.old_tex_id, sm.tex_indices);
+                std::queue<MorphTarget*> queue;
+                for (auto& morph_target : morph_targets) {
+                    queue.push(&morph_target);
+                }
+                while (!queue.empty()) {
+                    MorphTarget& morph = (*queue.front());
+                    queue.pop();
+                    for (auto& morph_target : morph.morph_targets) {
+                        queue.push(&morph_target);
+                    }
+                    if (morph.model_id[0] != -1) {
+                        morph.model_id[lod_index] = Models::Instance()->AddModel();
+                        morph.model_copy[lod_index] = true;
+                        Model& morph_model = Models::Instance()->GetModel(morph.model_id[lod_index]);
+                        Model& base_morph_model = Models::Instance()->GetModel(morph.model_id[0]);
+                        morph_model.vertices.resize(model_num_verts * 3);
+                        morph_model.tex_coords.resize(model_num_verts * 2);
+                        positions.Apply(base_morph_model.vertices, morph_model.vertices);
+                        uvs.Apply(base_morph_model.tex_coords, morph_model.tex_coords);
+                    }
+                }
+                for (auto& morph_target : morph_targets) {
+                    morph_target.CalcVertsModified(model_id[lod_index], lod_index);
                 }
             }
-        }
-        for (auto& parent : parents) {
-            WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
-            int parent_vert_index = pr.id * 3;
-            for (int j = 0; j < 3; ++j) {
-                sm_vertices[parent_vert_index + j] = total[j];
-            }
-        }
-    }
-    for (auto parents : tex_parent) {
-        float total[2];
-        for (float& j : total) {
-            j = 0.0f;
-        }
-        for (auto& parent : parents) {
-            WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
-            int parent_tex_index = sm.old_tex_id[pr.id] * 2;
-            for (int j = 0; j < 2; ++j) {
-                total[j] += base_model.tex_coords[parent_tex_index + j] * pr.weight;
-            }
-        }
-        for (auto& parent : parents) {
-            WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
-            int parent_tex_index = pr.id * 2;
-            for (int j = 0; j < 2; ++j) {
-                sm_tex_coords[parent_tex_index + j] = total[j];
-            }
-        }
-    }
-    int num_indices = sm.vert_indices.size();
-    for (int i = 0; i < num_indices; ++i) {
-        int vert_index = sm.vert_indices[i] * 3;
-        for (int j = 0; j < 3; ++j) {
-            model.vertices.push_back(sm_vertices[vert_index + j]);
-        }
-        int tex_index = sm.tex_indices[i] * 2;
-        for (int j = 0; j < 2; ++j) {
-            model.tex_coords.push_back(sm_tex_coords[tex_index + j]);
+            SaveSimplificationCache(char_ref->path_, rig_checksum);
+        } else {
+            LOGI << "Simplification failed!" << std::endl;
         }
     }
 }
+
 }  // namespace
 
 void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph* scenegraph_ptr, OGPalette& palette) {
@@ -1846,6 +2160,10 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
     Models* mi = Models::Instance();
     int the_model_id = mi->loadModel(ofc->model_name, flags);
     model_id[0] = the_model_id;
+    char lod_path[kPathSize];
+    const bool cached = FindFilePath((char_ref->path_ + ".lod_cache").c_str(), lod_path, kPathSize, kAnyPath, false) != -1;
+    ReductionJob reduction;
+    if (!cached) reduction = BeginReduction(mi->GetModel(the_model_id));
 
     Textures* ti = Textures::Instance();
     texture_ref = Engine::Instance()->GetAssetManager()->LoadSync<TextureAsset>(ofc->color_map, PX_SRGB, 0x0);
@@ -1919,10 +2237,6 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
     }
     skeleton_.Read(skeleton_path, model_char_scale, char_scale, fzx_ref);
 
-    int num_verts = model->vertices.size() / 3;
-    model->tex_transform_vec.resize(num_verts);
-    model->morph_transform_vec.resize(num_verts);
-
     // SkeletonAssetRef skeleton_asset_ref = SkeletonAssets::Instance()->ReturnRef(skeleton_path);
     SkeletonAssetRef skeleton_asset_ref = Engine::Instance()->GetAssetManager()->LoadSync<SkeletonAsset>(skeleton_path);
     const SkeletonFileData& data = skeleton_asset_ref->GetData();
@@ -1964,198 +2278,20 @@ void RiggedObject::Load(const std::string& character_path, vec3 pos, SceneGraph*
         }
     }
 
-    const std::vector<MorphInfo>& morphs = char_ref->GetMorphs();
-    for (const auto& morph : morphs) {
-        MorphTarget mt;
-        mt.Load(ofc->model_name, the_model_id, morph.label, morph.num_steps);
-        morph_targets.push_back(mt);
+    DetailMesh{model_id, morph_targets}.Prepare(char_ref, ofc->model_name, the_model_id, skeleton_asset_ref->checksum(),
+                                                cached ? lod_path : nullptr, std::move(reduction));
+
+    ExpressionStorage storage;
+    for (auto& target : morph_targets) storage.Finish(target);
+
+    for (int lod = 0; lod < kLodLevels; ++lod) {
+        if (model_id[lod] < 0) continue;
+        skins[lod] = BindSkin(the_model_id, lod, model_id[lod]);
+        model_id[lod] = skins[lod]->id;
+        const size_t count = mi->GetModel(model_id[lod]).vertices.size() / 3;
+        deformations[lod].positions.resize(count, vec3(0.0f));
+        deformations[lod].uv.resize(count, vec2(0.0f));
     }
-
-    const std::string& morph_path = char_ref->GetPermanentMorphPath();
-    if (!morph_path.empty() && FileExists(morph_path.c_str(), kDataPaths | kModPaths)) {
-        MorphTarget mt;
-        mt.Load(ofc->model_name, the_model_id, morph_path, 1, true);
-        mt.name = "permanent";
-        mt.script_weight_weight = 1.0f;
-        mt.script_weight = 1.0f;
-        morph_targets.push_back(mt);
-    }
-    if (!LoadSimplificationCache(char_ref->path_)) {
-        const Model& base_model = Models::Instance()->GetModel(model_id[0]);
-        WOLFIRE_SIMPLIFY::SimplifyModelInput smi;
-        // Prepare model to pass to simplify algorithm
-        for (int i = 0, len = base_model.faces.size(); i < len; ++i) {
-            int vert_index = base_model.faces[i] * 3;
-            for (int j = 0; j < 3; ++j) {
-                smi.vertices.push_back(base_model.vertices[vert_index + j]);
-            }
-            smi.old_vert_id.push_back(base_model.faces[i]);
-            int tex_index = base_model.faces[i] * 2;
-            for (int j = 0; j < 2; ++j) {
-                smi.tex_coords.push_back(base_model.tex_coords[tex_index + j]);
-            }
-            smi.old_tex_id.push_back(base_model.faces[i]);
-        }
-
-        const int LOD_LEVELS = 5;
-        WOLFIRE_SIMPLIFY::MorphModel lod[LOD_LEVELS];
-        WOLFIRE_SIMPLIFY::ParentRecordListVec vert_parents[LOD_LEVELS];
-        WOLFIRE_SIMPLIFY::ParentRecordListVec tex_parents[LOD_LEVELS];
-        if (WOLFIRE_SIMPLIFY::SimplifyMorphLOD(smi, lod, vert_parents, tex_parents, LOD_LEVELS)) {
-            std::vector<BoneInfo> bone_info_accumulate;
-            std::vector<vec4> bone_id;
-            std::vector<vec4> bone_weight;
-
-            for (int lod_index = 1; lod_index < 4; ++lod_index) {
-                model_id[lod_index] = Models::Instance()->AddModel();
-                Model& model = Models::Instance()->GetModel(model_id[lod_index]);
-                WOLFIRE_SIMPLIFY::SimplifyModel sm = lod[lod_index].model;
-                WOLFIRE_SIMPLIFY::ParentRecordListVec vert_parent = vert_parents[lod_index - 1];
-                WOLFIRE_SIMPLIFY::ParentRecordListVec tex_parent = tex_parents[lod_index - 1];
-                bone_id.clear();
-                bone_weight.clear();
-                bone_id.resize(sm.vertices.size() / 3, 0.0f);
-                bone_weight.resize(sm.vertices.size() / 3, 0.0f);
-                for (auto parents : vert_parent) {
-                    float total[3];
-                    bone_info_accumulate.clear();
-                    for (float& j : total) {
-                        j = 0.0f;
-                    }
-                    for (auto& parent : parents) {
-                        WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
-                        if (pr.weight > 0.0f) {
-                            int parent_vert = sm.old_vert_id[pr.id];
-                            int parent_vert_index = parent_vert * 3;
-                            for (int j = 0; j < 3; ++j) {
-                                total[j] += base_model.vertices[parent_vert_index + j] * pr.weight;
-                            }
-                            for (int j = 0; j < 4; ++j) {
-                                BoneInfo bi;
-                                bi.id = (int)base_model.bone_ids[parent_vert][j];
-                                bi.weight = base_model.bone_weights[parent_vert][j] * pr.weight;
-                                if (bi.weight > 0.0f) {
-                                    bone_info_accumulate.push_back(bi);
-                                }
-                            }
-                        }
-                    }
-                    // Merge duplicates
-                    std::sort(bone_info_accumulate.begin(), bone_info_accumulate.end(), BoneInfoIDSort);
-                    if (!bone_info_accumulate.empty()) {
-                        int last_unique = 0;
-                        for (int i = 1, len = bone_info_accumulate.size(); i < len; ++i) {
-                            BoneInfo& bi = bone_info_accumulate[i];
-                            BoneInfo& unique_bi = bone_info_accumulate[last_unique];
-                            if (bi.id == unique_bi.id) {
-                                unique_bi.weight += bi.weight;
-                            } else {
-                                ++last_unique;
-                                bone_info_accumulate[last_unique] = bi;
-                            }
-                        }
-                        bone_info_accumulate.resize(last_unique + 1);
-                    }
-                    // Only use most-weighted 4 bones
-                    std::sort(bone_info_accumulate.begin(), bone_info_accumulate.end(), BoneInfoWeightSort);
-                    if (bone_info_accumulate.size() > 4) {
-                        bone_info_accumulate.resize(4);
-                    }
-                    // Normalize weights to add up to 1.0
-                    float total_weight = 0.0f;
-                    for (auto& bi : bone_info_accumulate) {
-                        total_weight += bi.weight;
-                    }
-                    if (total_weight != 0.0f) {
-                        for (auto& bi : bone_info_accumulate) {
-                            bi.weight /= total_weight;
-                        }
-                    }
-                    for (auto& parent : parents) {
-                        WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
-                        int parent_vert_index = pr.id * 3;
-                        for (int j = 0; j < 3; ++j) {
-                            sm.vertices[parent_vert_index + j] = total[j];
-                        }
-                        for (int j = 0, len = bone_info_accumulate.size(); j < len; ++j) {
-                            bone_id[pr.id][j] = (float)bone_info_accumulate[j].id;
-                            bone_weight[pr.id][j] = bone_info_accumulate[j].weight;
-                        }
-                    }
-                }
-                for (auto parents : tex_parent) {
-                    float total[2];
-                    for (float& j : total) {
-                        j = 0.0f;
-                    }
-                    for (auto& parent : parents) {
-                        WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
-                        int parent_tex_index = sm.old_tex_id[pr.id] * 2;
-                        for (int j = 0; j < 2; ++j) {
-                            total[j] += base_model.tex_coords[parent_tex_index + j] * pr.weight;
-                        }
-                    }
-                    for (auto& parent : parents) {
-                        WOLFIRE_SIMPLIFY::ParentRecord pr = parent;
-                        int parent_tex_index = pr.id * 2;
-                        for (int j = 0; j < 2; ++j) {
-                            sm.tex_coords[parent_tex_index + j] = total[j];
-                        }
-                    }
-                }
-                int num_indices = sm.vert_indices.size();
-                for (int i = 0; i < num_indices; ++i) {
-                    int vert_index = sm.vert_indices[i] * 3;
-                    for (int j = 0; j < 3; ++j) {
-                        model.vertices.push_back(sm.vertices[vert_index + j]);
-                    }
-                    model.bone_ids.push_back(bone_id[sm.vert_indices[i]]);
-                    model.bone_weights.push_back(bone_weight[sm.vert_indices[i]]);
-                    int tex_index = sm.tex_indices[i] * 2;
-                    for (int j = 0; j < 2; ++j) {
-                        model.tex_coords.push_back(sm.tex_coords[tex_index + j]);
-                    }
-                    model.faces.push_back(i);
-                }
-
-                model.RemoveDuplicatedVerts();
-                model.RemoveDegenerateTriangles();
-                model.OptimizeTriangleOrder();
-                model.OptimizeVertexOrder();
-
-                int model_num_verts = model.vertices.size() / 3;
-                model.tex_transform_vec.resize(model_num_verts);
-                model.morph_transform_vec.resize(model_num_verts);
-
-                std::queue<MorphTarget*> queue;
-                for (auto& morph_target : morph_targets) {
-                    queue.push(&morph_target);
-                }
-                while (!queue.empty()) {
-                    MorphTarget& morph = (*queue.front());
-                    queue.pop();
-                    for (auto& morph_target : morph.morph_targets) {
-                        queue.push(&morph_target);
-                    }
-                    if (morph.model_id[0] != -1) {
-                        morph.model_id[lod_index] = Models::Instance()->AddModel();
-                        morph.model_copy[lod_index] = true;
-                        Model& morph_model = Models::Instance()->GetModel(morph.model_id[lod_index]);
-                        Model& base_morph_model = Models::Instance()->GetModel(morph.model_id[0]);
-                        ApplyNewEdgeCollapseToModel(base_morph_model, morph_model, sm, vert_parent, tex_parent);
-                        morph_model.CopyVertCollapse(model);
-                    }
-                }
-                for (auto& morph_target : morph_targets) {
-                    morph_target.CalcVertsModified(model_id[lod_index], lod_index);
-                }
-            }
-            SaveSimplificationCache(char_ref->path_);
-        } else {
-            LOGI << "Simplification failed!" << std::endl;
-        }
-    }
-
     Model* attach_model = &Models::Instance()->GetModel(model_id[0]);
     blood_surface.AttachToModel(attach_model);
     blood_surface.sleep_time = game_timer.game_time;
@@ -2518,8 +2654,8 @@ void RiggedObject::ApplyBoneMatricesToModel(bool old, int lod_level) {
         auto blend = [&](int begin, int end) {
             // Initialize per-vertex morph accumulators
             for (int j = begin; j < end; j++) {
-                model->tex_transform_vec[j] = 0.0f;
-                model->morph_transform_vec[j] = 0.0f;
+                deformations[lod_level].uv[j] = 0.0f;
+                deformations[lod_level].positions[j] = 0.0f;
             }
 
             // Accumulate the effect of all active morphs
@@ -2533,7 +2669,7 @@ void RiggedObject::ApplyBoneMatricesToModel(bool old, int lod_level) {
                     const int j = *it;
                     vert_id = j;
                     vert_id_index = vert_id * 2;
-                    model->tex_transform_vec[vert_id] +=
+                    deformations[lod_level].uv[vert_id] +=
                         vec2(morph_model->tex_coords[vert_id_index + 0],
                              morph_model->tex_coords[vert_id_index + 1]) *
                         morph->disp_weight;
@@ -2546,9 +2682,9 @@ void RiggedObject::ApplyBoneMatricesToModel(bool old, int lod_level) {
                     vert_id = j;
                     vert_id_index = vert_id * 3;
 
-                    model->morph_transform_vec[vert_id][0] += morph_model->vertices[vert_id_index + 0] * morph->disp_weight;
-                    model->morph_transform_vec[vert_id][1] += morph_model->vertices[vert_id_index + 1] * morph->disp_weight;
-                    model->morph_transform_vec[vert_id][2] += morph_model->vertices[vert_id_index + 2] * morph->disp_weight;
+                    deformations[lod_level].positions[vert_id][0] += morph_model->vertices[vert_id_index + 0] * morph->disp_weight;
+                    deformations[lod_level].positions[vert_id][1] += morph_model->vertices[vert_id_index + 1] * morph->disp_weight;
+                    deformations[lod_level].positions[vert_id][2] += morph_model->vertices[vert_id_index + 2] * morph->disp_weight;
                 }
             }
         };
@@ -2565,7 +2701,7 @@ void RiggedObject::ApplyBoneMatricesToModel(bool old, int lod_level) {
     }
     if (lod_level == 0 && !fur_model.faces.empty()) {
         for (int j = 0, len = fur_model.vertices.size() / 3; j < len; j++) {
-            fur_model.morph_transform_vec[j] = model->morph_transform_vec[fur_base_vertex_ids[j]];
+            fur_model.morph_transform_vec[j] = deformations[lod_level].positions[fur_base_vertex_ids[j]];
         }
     }
     // (skinned on the GPU: the CPU skinning that followed is gone, stage 4a)
@@ -2675,8 +2811,8 @@ void RiggedObject::DrawModel(Model* model, int lod_level, int fur_layers) {
     use_vbo(kRABitangent, model->VBO_bitangents);
     use_vbo(kRANormal, model->VBO_normals);
     use_vbo(kRATexCoord, model->VBO_tex_coords);
-    use_ring(kRABoneIds, *transform_vec_vbo0[lod_level]);
-    use_ring(kRABoneWeights, *transform_vec_vbo1[lod_level]);
+    use_ring(kRABoneIds, skins[lod_level]->bone_ids);
+    use_ring(kRABoneWeights, skins[lod_level]->bone_weights);
     use_ring(kRAMorphOffsets, *transform_vec_vbo2[lod_level]);
 
     use_ring(kRAMorphTexOffset, *tex_transform_vbo[lod_level]);
@@ -3018,6 +3154,7 @@ void MorphTarget::CalcVertsModified(int base_model_id, int lod_level) {
 
 void MorphTarget::Load(const std::string& base_model_name,
                        int base_model_id,
+                       MorphSource& source,
                        const std::string& _name,
                        int parts,
                        bool absolute_path) {
@@ -3046,36 +3183,43 @@ void MorphTarget::Load(const std::string& base_model_name,
             path = GetMorphPath(base_model_name, _name);
         }
 
-        model_id[0] = Models::Instance()->LoadModelAsMorph(path.c_str(), base_model_id, base_model_name);
-        char abs_path[kPathSize];
-        if (FindFilePath(path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths) == -1) {
-            FatalError("Error", "Could not find %s", path.c_str());
-        }
-        checksum = Checksum(abs_path);
+        const MorphModel* shape = Models::Instance()->LoadModelAsMorph(path, base_model_id, base_model_name, source, checksum);
         model_copy[0] = false;
-        if (model_id[0] == -1) {
-            return;
-        }
+        if (!shape) return;
+        model_id[0] = shape->id;
+        modified_verts[0] = shape->positions;
+        modified_tc[0] = shape->uvs;
     } else {
-        model_id[0] = Models::Instance()->CopyModel(base_model_id);
+        // Only the two blend outputs belong to this character.
+        model_id[0] = Models::Instance()->AddModel();
         Model& model = Models::Instance()->GetModel(model_id[0]);
-        for (float& vertex : model.vertices) {
-            vertex = 0.0f;
-        }
-        for (float& tex_coord : model.tex_coords) {
-            tex_coord = 0.0f;
-        }
+        const Model& base = Models::Instance()->GetModel(base_model_id);
+        model.vertices.resize(base.vertices.size());
+        model.tex_coords.resize(base.tex_coords.size());
         model_copy[0] = true;
         for (int i = 0; i < parts; ++i) {
             MorphTarget mt;
             std::stringstream oss;
             oss << _name << i;
-            mt.Load(base_model_name, base_model_id, oss.str());
+            mt.Load(base_model_name, base_model_id, source, oss.str());
             checksum += mt.checksum;
-            morph_targets.push_back(mt);
+            morph_targets.push_back(std::move(mt));
+        }
+        // The children already have full-resolution sparse lists. Only the
+        // reduced levels need dense masks for the on-disk simplification cache.
+        auto combine = [](std::vector<int>& result, std::vector<int>& part) {
+            result.insert(result.end(), part.begin(), part.end());
+            std::vector<int>().swap(part);
+        };
+        for (auto& part : morph_targets) {
+            combine(modified_verts[0], part.modified_verts[0]);
+            combine(modified_tc[0], part.modified_tc[0]);
+        }
+        for (auto* list : {&modified_verts[0], &modified_tc[0]}) {
+            std::sort(list->begin(), list->end());
+            list->erase(std::unique(list->begin(), list->end()), list->end());
         }
     }
-    CalcVertsModified(base_model_id, 0);
 }
 
 void MorphTarget::PreDrawCamera(int num, int progress, int lod_level, uint32_t char_id) {
@@ -3166,9 +3310,10 @@ void MorphTarget::UpdateForInterpolation() {
 }
 
 void MorphTarget::Dispose() {
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 3; i >= 0; --i) {
         if (model_copy[i]) {
-            Models::Instance()->DeleteModel(model_id[i]);
+            Models::Instance()->ReleaseExpression(model_id[0], i, model_id[i]);
+            model_copy[i] = false;
         }
     }
     for (auto& morph_target : morph_targets) {
@@ -4254,16 +4399,17 @@ AnimationClient& RiggedObject::GetAnimClient() {
 
 static const int simp_cache_vers = 11;
 
-void RiggedObject::SaveSimplificationCache(const std::string& path) {
-    FILE* file;
-    Path found_path = FindFilePath(path.c_str(), kAnyPath, false);
-    if (found_path.isValid())
-        file = my_fopen((GetWritePath(found_path.GetModsource()).c_str() + path + ".lod_cache").c_str(), "wb");
-    else {
-        LOGW << "Couldn't find path to \"" << path << "\" when saving simplification cache. This might result in a mod writing to the wrong directory" << std::endl;
-        file = my_fopen((GetWritePath(CoreGameModID).c_str() + path + ".lod_cache").c_str(), "wb");
-    }
-    unsigned short checksum = skeleton_.skeleton_asset_ref->checksum() +
+void DetailMesh::SaveSimplificationCache(const std::string& path, unsigned short rig_checksum) {
+    const Path source = FindFilePath(path.c_str(), kAnyPath, false);
+    if (!source.isValid()) return;
+    const std::string dest = GetWritePath(source.GetModsource()) + path + ".lod_cache";
+    // Other clients can read the same cache during level initialization.
+    // Publish only a complete file, leaving the previous one intact on error.
+    const std::string part = dest + "." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".part";
+    FILE* file = my_fopen(part.c_str(), "wbx");
+    if (!file) return;
+
+    unsigned short checksum = rig_checksum +
                               Models::Instance()->GetModel(model_id[0]).checksum;
     for (auto& morph_target : morph_targets) {
         checksum += morph_target.checksum;
@@ -4274,13 +4420,13 @@ void RiggedObject::SaveSimplificationCache(const std::string& path) {
         const Model& model = Models::Instance()->GetModel(model_id[i]);
         int model_num_verts = model.vertices.size() / 3;
         fwrite(&model_num_verts, sizeof(int), 1, file);
-        fwrite(&model.vertices[0], sizeof(GLfloat), model_num_verts * 3, file);
-        fwrite(&model.bone_weights[0], sizeof(vec4), model_num_verts, file);
-        fwrite(&model.bone_ids[0], sizeof(vec4), model_num_verts, file);
-        fwrite(&model.tex_coords[0], sizeof(GLfloat), model_num_verts * 2, file);
+        fwrite(model.vertices.data(), sizeof(GLfloat), model_num_verts * 3, file);
+        fwrite(model.bone_weights.data(), sizeof(vec4), model_num_verts, file);
+        fwrite(model.bone_ids.data(), sizeof(vec4), model_num_verts, file);
+        fwrite(model.tex_coords.data(), sizeof(GLfloat), model_num_verts * 2, file);
         int num_faces = model.faces.size() / 3;
         fwrite(&num_faces, sizeof(int), 1, file);
-        fwrite(&model.faces[0], sizeof(GLuint), model.faces.size(), file);
+        fwrite(model.faces.data(), sizeof(GLuint), model.faces.size(), file);
     }
 
     {
@@ -4301,135 +4447,175 @@ void RiggedObject::SaveSimplificationCache(const std::string& path) {
         for (unsigned i = 1; i < 4; ++i) {
             const Model& model = Models::Instance()->GetModel(morph.model_id[i]);
             int model_num_verts = model.vertices.size() / 3;
-            fwrite(&model.vertices[0], sizeof(GLfloat), model_num_verts * 3, file);
-            fwrite(&model.tex_coords[0], sizeof(GLfloat), model_num_verts * 2, file);
+            fwrite(model.vertices.data(), sizeof(GLfloat), model_num_verts * 3, file);
+            fwrite(model.tex_coords.data(), sizeof(GLfloat), model_num_verts * 2, file);
             std::vector<char>& vm = morph.verts_modified[i];
-            fwrite(&vm[0], sizeof(char), model_num_verts, file);
+            fwrite(vm.data(), sizeof(char), model_num_verts, file);
             int mv_size = morph.modified_verts[i].size();
             fwrite(&mv_size, sizeof(int), 1, file);
             if (mv_size) {
                 std::vector<int>& mv = morph.modified_verts[i];
-                fwrite(&mv[0], sizeof(int), mv_size, file);
+                fwrite(mv.data(), sizeof(int), mv_size, file);
             }
 
             std::vector<char>& tcm = morph.tc_modified[i];
-            fwrite(&tcm[0], sizeof(char), model_num_verts, file);
+            fwrite(tcm.data(), sizeof(char), model_num_verts, file);
             int mtc_size = morph.modified_tc[i].size();
             fwrite(&mtc_size, sizeof(int), 1, file);
             if (mtc_size) {
                 std::vector<int>& mtc = morph.modified_tc[i];
-                fwrite(&mtc[0], sizeof(int), mtc_size, file);
+                fwrite(mtc.data(), sizeof(int), mtc_size, file);
             }
         }
     }
-    fclose(file);
+    const bool ok = !ferror(file);
+    if (fclose(file) != 0 || !ok || os_movefile(part.c_str(), dest.c_str()) != 0) {
+        os_deletefile(part.c_str());
+        LOGW << "Could not cache character mesh at " << dest << std::endl;
+    }
 }
 
-bool RiggedObject::LoadSimplificationCache(const std::string& path) {
-    char lod_cache_path[kPathSize];
-    if (FindFilePath((path + ".lod_cache").c_str(), lod_cache_path, kPathSize, kAnyPath, false) == -1) {
-        return false;
-    }
+bool DetailMesh::ReadSimplificationCache(const char* lod_cache_path, unsigned short rig_checksum) {
     FILE* file = my_fopen(lod_cache_path, "rb");
     if (!file) {
         return false;
     }
     int vers;
-    fread(&vers, sizeof(int), 1, file);
-    if (vers != simp_cache_vers) {
-        return false;
-    }
-    unsigned short checksum = skeleton_.skeleton_asset_ref->checksum() +
+    std::unique_ptr<FILE, decltype(&fclose)> input(file, &fclose);
+    if (fread(&vers, sizeof(int), 1, file) != 1 || vers != simp_cache_vers) return false;
+    unsigned short checksum = rig_checksum +
                               Models::Instance()->GetModel(model_id[0]).checksum;
     for (auto& morph_target : morph_targets) {
         checksum += morph_target.checksum;
     }
     unsigned short file_checksum;
-    fread(&file_checksum, sizeof(unsigned short), 1, file);
-    if (file_checksum != checksum) {
+    if (fread(&file_checksum, sizeof(unsigned short), 1, file) != 1 || file_checksum != checksum) {
         return false;
     }
-    for (unsigned i = 1; i < 4; ++i) {
-        model_id[i] = Models::Instance()->AddModel();
-        Model& model = Models::Instance()->GetModel(model_id[i]);
-        int model_num_verts;
-        fread(&model_num_verts, sizeof(int), 1, file);
-        model.vertices.resize(model_num_verts * 3);
-        model.bone_weights.resize(model_num_verts);
-        model.bone_ids.resize(model_num_verts);
-        model.tex_coords.resize(model_num_verts * 2);
-        model.tex_transform_vec.resize(model_num_verts);
-        model.morph_transform_vec.resize(model_num_verts);
-        fread(&model.vertices[0], sizeof(GLfloat), model_num_verts * 3, file);
-        fread(&model.bone_weights[0], sizeof(vec4), model_num_verts, file);
-        fread(&model.bone_ids[0], sizeof(vec4), model_num_verts, file);
-        fread(&model.tex_coords[0], sizeof(GLfloat), model_num_verts * 2, file);
-        int num_faces;
-        fread(&num_faces, sizeof(int), 1, file);
-        model.faces.resize(num_faces * 3);
-        fread(&model.faces[0], sizeof(GLuint), num_faces * 3, file);
-    }
-
-    {
-        int num_morphs;
-        fread(&num_morphs, sizeof(int), 1, file);
-        if (num_morphs != (int)morph_targets.size()) {
-            return false;
+    // A partial entry or changed expression tree must not allocate live
+    // model IDs. Keep validated arrays locally and move them on success.
+    const size_t limit = Models::Instance()->GetModel(model_id[0]).faces.size();
+    auto count = [file](size_t max, size_t& result) {
+        int n;
+        if (fread(&n, sizeof(n), 1, file) != 1 || n < 0 || static_cast<size_t>(n) > max) return false;
+        result = static_cast<size_t>(n);
+        return true;
+    };
+    auto read = [file](auto& values, size_t n) {
+        values.resize(n);
+        return !n || fread(values.data(), sizeof(values[0]), n, file) == n;
+    };
+    struct Body {
+        std::vector<GLfloat> positions, uvs;
+        std::vector<vec4> weights, bones;
+        std::vector<GLuint> faces;
+    };
+    Body bodies[3];
+    for (auto& body : bodies) {
+        size_t n, triangles;
+        if (!count(limit, n) || !read(body.positions, n * 3) ||
+            !read(body.weights, n) || !read(body.bones, n) || !read(body.uvs, n * 2) ||
+            !count(limit / 3, triangles) || !read(body.faces, triangles * 3)) return false;
+        for (auto index : body.faces) {
+            if (index >= n) return false;
         }
     }
-
-    std::queue<MorphTarget*> queue;
-    for (auto& morph_target : morph_targets) {
-        queue.push(&morph_target);
+    size_t roots;
+    if (!count(morph_targets.size(), roots) || roots != morph_targets.size()) return false;
+    std::vector<MorphTarget*> targets;
+    for (auto& target : morph_targets) targets.push_back(&target);
+    for (size_t i = 0; i < targets.size(); ++i) {
+        for (auto& child : targets[i]->morph_targets) targets.push_back(&child);
     }
-    while (!queue.empty()) {
-        MorphTarget& morph = (*queue.front());
-        queue.pop();
-        for (auto& morph_target : morph.morph_targets) {
-            queue.push(&morph_target);
+    struct Shape {
+        std::vector<GLfloat> positions, uvs;
+        std::vector<int> moved, shifted;
+    };
+    // Only the sparse parent indices are used at runtime.
+    std::vector<char> flags;
+    auto changes = [&](std::vector<int>& indices, size_t n) {
+        size_t length;
+        if (!read(flags, n) || !count(n, length) || !read(indices, length)) return false;
+        int previous = -1;
+        for (int index : indices) {
+            if (index <= previous || static_cast<size_t>(index) >= n) return false;
+            previous = index;
         }
-        for (unsigned i = 1; i < 4; ++i) {
-            morph.model_id[i] = Models::Instance()->AddModel();
-            morph.model_copy[i] = true;
-            const Model& base_model = Models::Instance()->GetModel(model_id[i]);
-            Model& model = Models::Instance()->GetModel(morph.model_id[i]);
-            int model_num_verts = base_model.vertices.size() / 3;
-            int base_model_num_verts = base_model.vertices.size() / 3;
-            model.vertices.resize(base_model_num_verts * 3);
-            model.tex_coords.resize(base_model_num_verts * 2);
-            morph.verts_modified[i].resize(base_model_num_verts);
-            morph.tc_modified[i].resize(base_model_num_verts);
-            fread(&model.vertices[0], sizeof(GLfloat), model_num_verts * 3, file);
-            fread(&model.tex_coords[0], sizeof(GLfloat), model_num_verts * 2, file);
+        return true;
+    };
+    std::vector<Shape> shapes(targets.size() * 3);
+    for (size_t k = 0; k < shapes.size(); ++k) {
+        auto& shape = shapes[k];
+        const size_t n = bodies[k % 3].weights.size();
+        if (!read(shape.positions, n * 3) || !read(shape.uvs, n * 2) ||
+            !changes(shape.moved, n) || !changes(shape.shifted, n)) return false;
+    }
+    if (fgetc(file) != EOF || ferror(file)) return false;
 
-            std::vector<char>& vm = morph.verts_modified[i];
-            fread(&vm[0], sizeof(char), model_num_verts, file);
-            int mv_size;
-            fread(&mv_size, sizeof(int), 1, file);
-            morph.modified_verts[i].resize(mv_size);
-            std::vector<int>& mv = morph.modified_verts[i];
-            if (mv_size) {
-                fread(&mv[0], sizeof(int), mv_size, file);
-            }
-
-            std::vector<char>& tcm = morph.tc_modified[i];
-            fread(&tcm[0], sizeof(char), model_num_verts, file);
-            int mtc_size;
-            fread(&mtc_size, sizeof(int), 1, file);
-            morph.modified_tc[i].resize(mtc_size);
-            std::vector<int>& mtc = morph.modified_tc[i];
-            if (mtc_size) {
-                fread(&mtc[0], sizeof(int), mtc_size, file);
-            }
+    Models* models = Models::Instance();
+    for (size_t k = 0; k < 3; ++k) {
+        model_id[k + 1] = models->AddModel();
+        Model& model = models->GetModel(model_id[k + 1]);
+        model.vertices.swap(bodies[k].positions);
+        model.tex_coords.swap(bodies[k].uvs);
+        model.bone_weights.swap(bodies[k].weights);
+        model.bone_ids.swap(bodies[k].bones);
+        model.faces.swap(bodies[k].faces);
+    }
+    for (size_t k = 0; k < shapes.size(); ++k) {
+        MorphTarget& target = *targets[k / 3];
+        const size_t level = 1 + k % 3;
+        target.model_id[level] = models->AddModel();
+        target.model_copy[level] = true;
+        Model& model = models->GetModel(target.model_id[level]);
+        model.vertices.swap(shapes[k].positions);
+        model.tex_coords.swap(shapes[k].uvs);
+        if (k / 3 < roots) {
+            target.modified_verts[level].swap(shapes[k].moved);
+            target.modified_tc[level].swap(shapes[k].shifted);
         }
     }
-    fclose(file);
     return true;
 }
 
+namespace {
+struct FurLayout {
+    MeshTopology::Geometry base, coat;
+    vec3 center;
+    MeshTopology::Geometry stitched;
+    std::vector<GLfloat> coordinates;
+    std::vector<int> attachments;
+};
+void BindFur(const Model& base_model, Model& fur_model, std::vector<int>& fur_base_vertex_ids,
+             const std::vector<int>& attach_base);
+}  // namespace
+
 void RiggedObject::CreateFurModel(int model_id, int fur_model_id) {
+    StitchFur(model_id, fur_model_id, fur_model, &fur_base_vertex_ids);
+}
+
+namespace {
+// With no actor present only cache the layout. The scratch model contains
+// three CPU arrays and never receives bone weights or a graphics buffer.
+void StitchFur(int model_id, int fur_model_id, Model& fur_model, std::vector<int>* links) {
     const Model& base_model = Models::Instance()->GetModel(model_id);
     const Model& fur_ref_model = Models::Instance()->GetModel(fur_model_id);
+    static MeshTopology::Cache<FurLayout> cache;
+    std::vector<int> cached_links;
+    if (cache.Read([&](const FurLayout& row) {
+            if (!row.base.Matches(base_model.vertices, base_model.faces) ||
+                !row.coat.Matches(fur_ref_model.vertices, fur_ref_model.faces) ||
+                std::memcmp(row.center.entries, base_model.old_center.entries, sizeof(float) * 3)) return false;
+            if (!links) return true;
+            fur_model.vertices = row.stitched.vertices;
+            fur_model.faces = row.stitched.faces;
+            fur_model.tex_coords2 = row.coordinates;
+            cached_links = row.attachments;
+            return true;
+        })) {
+        if (links) BindFur(base_model, fur_model, *links, cached_links);
+        return;
+    }
 
     // Create map to look up duplicate vertex positions
     std::map<vec3, std::vector<int> > base_model_points;
@@ -4829,6 +5015,25 @@ void RiggedObject::CreateFurModel(int model_id, int fur_model_id) {
         }
     }
 
+    const size_t bytes = sizeof(float) * (base_model.vertices.size() + fur_ref_model.vertices.size() +
+                                          fur_model.vertices.size() + fur_model.tex_coords2.size()) +
+                         sizeof(unsigned) * (base_model.faces.size() + fur_ref_model.faces.size() +
+                                             fur_model.faces.size()) +
+                         sizeof(int) * attach_base.size();
+    cache.Remember(bytes, [&] {
+        return FurLayout{{base_model.vertices, base_model.faces},
+                         {fur_ref_model.vertices, fur_ref_model.faces},
+                         base_model.old_center,
+                         {fur_model.vertices, fur_model.faces},
+                         fur_model.tex_coords2,
+                         attach_base};
+    });
+    if (links) BindFur(base_model, fur_model, *links, attach_base);
+}
+
+// The actor's skeleton, normals, morphs and GPU buffers remain private.
+void BindFur(const Model& base_model, Model& fur_model, std::vector<int>& fur_base_vertex_ids,
+             const std::vector<int>& attach_base) {
     int fur_model_num_vertices = attach_base.size();
     fur_model.normals.resize(base_model.normals.empty() ? 0 : fur_model_num_vertices * 3);
     fur_model.tangents.resize(base_model.tangents.empty() ? 0 : fur_model_num_vertices * 3);
@@ -4864,6 +5069,7 @@ void RiggedObject::CreateFurModel(int model_id, int fur_model_id) {
     fur_model.tex_transform_vec.resize(fur_model_num_vertices, vec2(0.0f));
     fur_model.morph_transform_vec.resize(fur_model_num_vertices, vec3(0.0f));
 }
+}  // namespace
 
 void RiggedObject::MoveRagdollPart(const std::string& label, const vec3& position, float strength_mult) const {
     Skeleton::SimpleIKBoneMap::const_iterator iter =

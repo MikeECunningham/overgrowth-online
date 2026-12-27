@@ -73,7 +73,7 @@ void AddMeshInstances(const Model& model, const float* transforms, size_t count,
 // 4x4s to world space, as its bone ids index them) and its morphs' offsets, skinned on
 // the GPU for each scene, its BLAS refitted. `owner` keeps characters sharing a model
 // apart; `texture` its colour texture
-void AddSkinnedMesh(const void* owner, const Model& model, const float* bones, size_t bone_count, GLuint texture);
+void AddSkinnedMesh(const void* owner, const Model& model, const float* bones, size_t bone_count, GLuint texture, const float* offsets, size_t offset_count);
 // A plant (envobject #PLANT): placed as its draw places it, `transform` (column-major) =
 // translation * rotation (its bend in) * scale. `deform`: moved as its draw moves it too
 // (the wind and a push's shake, by the model's per-vertex stability, at `time`), in its own

@@ -24,6 +24,7 @@
 #include "halfedge.h"
 
 #include <Graphics/simplify.hpp>
+#include <algorithm>
 
 using namespace WOLFIRE_SIMPLIFY;
 
@@ -91,34 +92,23 @@ void CollapseTexPositions(std::vector<float> &tex, int edge[], float pos) {
 }
 
 int GetNumTexCoords(const HalfEdge *edge, int which) {
-    std::set<int> tex_ids;
-    const HalfEdge *spin_edge = edge;
-    if (which == 0) {
-        while (true) {
-            tex_ids.insert(spin_edge->tex[0]);
-            spin_edge = spin_edge->prev;
-            if (!spin_edge->twin) {
-                break;
-            }
-            spin_edge = spin_edge->twin;
-            if (spin_edge == edge) {
-                break;
-            }
+    // Almost every vertex has a single UV. Count the common case without
+    // allocating a tree on each visit, but still handle arbitrary seams.
+    int local[4];
+    int count = 0;
+    std::set<int> overflow;
+    const HalfEdge *spin = edge;
+    do {
+        const int id = spin->tex[which];
+        if (std::find(local, local + count, id) == local + count) {
+            if (count < 4)
+                local[count++] = id;
+            else
+                overflow.insert(id);
         }
-    } else {
-        while (true) {
-            tex_ids.insert(spin_edge->tex[1]);
-            spin_edge = spin_edge->next;
-            if (!spin_edge->twin) {
-                break;
-            }
-            spin_edge = spin_edge->twin;
-            if (spin_edge == edge) {
-                break;
-            }
-        }
-    }
-    return tex_ids.size();
+        spin = (which == 0 ? spin->prev : spin->next)->twin;
+    } while (spin && spin != edge);
+    return count + int(overflow.size());
 }
 
 void CollapseParentRecord(ParentRecordList &a, ParentRecordList &b, float weight) {

@@ -2003,7 +2003,7 @@ void AddPlant(const void* owner, const Model& model, const PlantPose& pose, cons
     s.instance_built.push_back(&b.built);
 }
 
-void AddSkinnedMesh(const void* owner, const Model& model, const float* bones, size_t bone_count, GLuint texture) {
+void AddSkinnedMesh(const void* owner, const Model& model, const float* bones, size_t bone_count, GLuint texture, const float* offsets, size_t offset_count) {
     if (!s.available || s.skin == VK_NULL_HANDLE || bones == NULL || bone_count == 0) {
         return;
     }
@@ -2028,10 +2028,10 @@ void AddSkinnedMesh(const void* owner, const Model& model, const float* bones, s
     s.upload.resize(k.bones_offset + bone_count * 16 * sizeof(float));
     memcpy(&s.upload[k.bones_offset], bones, bone_count * 16 * sizeof(float));
     k.morphs_offset = ~0ull;
-    if (model.morph_transform_vec.size() >= vertices) {
+    if (offsets && offset_count >= vertices) {
         k.morphs_offset = AlignUp(s.upload.size(), 16);
         s.upload.resize(k.morphs_offset + vertices * 3 * sizeof(float));
-        memcpy(&s.upload[k.morphs_offset], model.morph_transform_vec.data(), vertices * 3 * sizeof(float));
+        memcpy(&s.upload[k.morphs_offset], offsets, vertices * 3 * sizeof(float));
     }
     s.skins.push_back(k);
     VkAccelerationStructureInstanceKHR inst = {};

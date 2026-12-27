@@ -1338,7 +1338,9 @@ void GatherScene(SceneGraph* scenegraph, const vec3& camera_pos) {
             continue;
         }
         const GLuint texture = ro->texture_ref.valid() ? Textures::Instance()->returnTexture(ro->texture_ref) : 0;
-        VkRt::AddSkinnedMesh(ro, models->GetModel(ro->model_id[lod]), &bones[0].entries[0], bones.size(), texture);
+        const auto& offsets = ro->deformations[lod].positions;
+        VkRt::AddSkinnedMesh(ro, models->GetModel(ro->model_id[lod]), &bones[0].entries[0], bones.size(), texture,
+                             offsets.empty() ? nullptr : offsets.front().entries, offsets.size());
     }
 }
 

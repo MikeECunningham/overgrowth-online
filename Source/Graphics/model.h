@@ -57,6 +57,15 @@ const unsigned short _morph_cache_version = 3;
 class Model;
 class vec4;
 
+// All the expressions for a rig use one face order. Keep this scratch space
+// on the loading stack, so it cannot survive a character or mod reload.
+struct MorphSource {
+    SiblingFiles files;
+    std::vector<int> order;
+    std::vector<GLfloat> base_vertices, base_uvs;
+    std::vector<GLfloat> vertices, uvs;
+};
+
 class Model {
    public:
     std::vector<GLfloat> vertices;
@@ -80,7 +89,7 @@ class Model {
 
     bool vbo_loaded;
     bool vbo_enabled;
-    unsigned short checksum;
+    unsigned short checksum = 0;
 
     VBOContainer VBO_vertices;
     VBOContainer VBO_normals;
@@ -93,7 +102,7 @@ class Model {
 
     std::vector<int> optimize_vert_reorder;
     std::vector<int> precollapse_vert_reorder;
-    int precollapse_num_vertices;
+    int precollapse_num_vertices = 0;
 
     bool use_tangent;
     vec3 old_center;
@@ -143,7 +152,7 @@ class Model {
     virtual ~Model();
 
     void CopyFacesFromModel(const Model &source_model, const std::vector<int> &faces);
-    void LoadObjMorph(const std::string &name, const std::string &base_name);
+    void LoadObjMorph(const std::string &name, const std::string &base_name, const Model &base, MorphSource &source);
     void CopyVertCollapse(const Model &source_model);
     void RemoveDuplicatedVerts();
     void OptimizeTriangleOrder();

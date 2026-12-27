@@ -23,9 +23,14 @@
 //
 //-----------------------------------------------------------------------------
 #include "models.h"
+#include <cstring>
+#include <iterator>
 
+#include <Internal/checksum.h>
 #include <Internal/common.h>
+#include <Internal/error.h>
 #include <Internal/filesystem.h>
+#include <Math/enginemath.h>
 
 #include <Graphics/simplify.hpp>
 #include <Compat/compat.h>
@@ -164,29 +169,45 @@ float Models::Radius(int which_model) {
     return GetModel(which_model).bounding_sphere_radius;
 }
 
-int Models::LoadModelAsMorph(const std::string& rel_path, int base_model_id, const std::string& base_model_name) {
+const MorphModel* Models::LoadModelAsMorph(const std::string& rel_path, int base_model_id, const std::string& base_model_name,
+                                           MorphSource& source, unsigned short& checksum) {
     MorphIndex index;
     index.first = rel_path;
     index.second = base_model_id;
     MorphMap::iterator iter = morph_map_.find(index);
     if (iter != morph_map_.end()) {
-        return iter->second;
+        // A resident mesh may predate an edit or a change of mounted mods.
+        char path[kPathSize];
+        if (!source.files.Find(rel_path, path)) {
+            FatalError("Error", "Could not find %s", rel_path.c_str());
+            return nullptr;
+        }
+        checksum = Checksum(path);
+        return &iter->second;
     }
 
     int morph_model_id = AddModel();
     Model& morph_model = GetModel(morph_model_id);
-    const std::string& name = base_model_name;
-    morph_model.LoadObjMorph(rel_path, name);
-    GetModelData(morph_model_id).name = std::string(rel_path);
+    morph_model.LoadObjMorph(rel_path, base_model_name, GetModel(base_model_id), source);
+    checksum = morph_model.checksum;
+    GetModelData(morph_model_id).name = rel_path;
 
-    GetModel(morph_model_id).CopyVertCollapse(GetModel(base_model_id));
-
-    morph_map_[index] = morph_model_id;
-
-    return morph_model_id;
+    MorphModel& record = morph_map_[index];
+    record.id = morph_model_id;
+    const auto& pos = morph_model.vertices;
+    const auto& uv = morph_model.tex_coords;
+    for (size_t i = 0; i < pos.size() / 3; ++i) {
+        if (fabsf(pos[i * 3]) > EPSILON || fabsf(pos[i * 3 + 1]) > EPSILON || fabsf(pos[i * 3 + 2]) > EPSILON)
+            record.positions.push_back(static_cast<int>(i));
+        if (i < uv.size() / 2 && (fabsf(uv[i * 2]) > EPSILON || fabsf(uv[i * 2 + 1]) > EPSILON))
+            record.uvs.push_back(static_cast<int>(i));
+    }
+    return &record;
 }
 
 void Models::Dispose() {
+    expression_lods_.clear();
+    morph_map_.clear();
     models.clear();
     name_map.clear();
     id_map.clear();
@@ -197,28 +218,44 @@ void Models::DeleteModel(int id) {
     if (id_iter == id_map.end()) {
         return;
     }
-    ModelData* data = id_iter->second;
+    auto data = id_iter->second;
     id_map.erase(id_iter);
-    ModelList::iterator model_iter;
-    for (model_iter = models.begin(); model_iter != models.end(); ++model_iter) {
-        ModelData& model_data = *model_iter;
-        if (&model_data == data) {
-            break;
-        }
+    auto name = name_map.find(data->name);
+    if (name != name_map.end() && name->second == id) {
+        name_map.erase(name);
     }
-    if (model_iter != models.end()) {
-        NameMap::iterator name_iter = name_map.find(data->name);
-        if (name_iter != name_map.end()) {
-            name_map.erase(name_iter);
-        }
-        models.erase(model_iter);
+    models.erase(data);
+}
+
+int Models::ShareExpression(int source, int lod, int id) {
+    auto result = expression_lods_.emplace(std::make_pair(source, lod), Leaf{id, 1});
+    if (result.second) return id;
+    Leaf& entry = result.first->second;
+    auto same = [](const std::vector<GLfloat>& a, const std::vector<GLfloat>& b) {
+        return a.size() == b.size() &&
+               (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(GLfloat)) == 0);
+    };
+    const auto& a = GetModel(id);
+    const auto& b = GetModel(entry.id);
+    if (!same(a.vertices, b.vertices) || !same(a.tex_coords, b.tex_coords)) return id;
+    ++entry.users;
+    DeleteModel(id);
+    return entry.id;
+}
+
+void Models::ReleaseExpression(int source, int lod, int id) {
+    auto it = expression_lods_.find({source, lod});
+    if (it != expression_lods_.end() && it->second.id == id) {
+        if (--it->second.users) return;
+        expression_lods_.erase(it);
     }
+    DeleteModel(id);
 }
 
 int Models::AddModel() {
-    models.push_back(ModelData());
+    models.emplace_back();
     int the_id = next_id++;
-    id_map[the_id] = &models.back();
+    id_map[the_id] = std::prev(models.end());
     return the_id;
 }
 

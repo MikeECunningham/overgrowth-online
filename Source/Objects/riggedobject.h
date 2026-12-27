@@ -61,6 +61,7 @@
 #include <Game/characterscript.h>
 #include <Scripting/angelscript/ascontext.h>
 
+#include <memory>
 #include <string>
 
 #define USE_SSE
@@ -80,10 +81,11 @@ struct BlendableAnimation {
     float curr_time;
 };
 
+struct MorphSource;
 struct MorphTarget {
     std::string name;
-    int model_id[4];
-    bool model_copy[4];
+    int model_id[4] = {-1, -1, -1, -1};
+    bool model_copy[4] = {};
     float default_val;
     float anim_weight;
     float script_weight;
@@ -103,6 +105,7 @@ struct MorphTarget {
     void UpdateForInterpolation();
     void Load(const std::string &base_model_name,
               int base_model_id,
+              MorphSource &source,
               const std::string &_name,
               int parts = 1,
               bool absolute_path = false);
@@ -174,6 +177,7 @@ struct CachedSkeletonInfo {
     std::vector<BoneTransform> bind_matrices;
 };
 
+struct RigSkin;
 class RiggedObject;
 
 class RiggedTransformedVertexGetter : public BloodSurface::TransformedVertexGetter {
@@ -231,8 +235,13 @@ class RiggedObject : public Object {
     Model fur_model;
     bool need_vbo_update[kLodLevels];
     VBORingContainer vel_vbo;
-    VBORingContainer *transform_vec_vbo0[kLodLevels];
-    VBORingContainer *transform_vec_vbo1[kLodLevels];
+    // Bind-pose geometry and the two static vertex streams can be shared.
+    // Pose outputs stay here so simultaneous views can sample different faces.
+    std::shared_ptr<RigSkin> skins[kLodLevels];
+    struct Deformation {
+        std::vector<vec3> positions;
+        std::vector<vec2> uv;
+    } deformations[kLodLevels];
     VBORingContainer *transform_vec_vbo2[kLodLevels];
     VBORingContainer *tex_transform_vbo[kLodLevels];
     VBORingContainer fur_transform_vec_vbo0;
@@ -429,8 +438,6 @@ class RiggedObject : public Object {
     void InvalidatedItem(ItemObjectScriptReader *invalidated);
     int GetTimeBetweenLastTwoAnimUpdates();
     int GetTimeSinceLastAnimUpdate();
-    void SaveSimplificationCache(const std::string &path);
-    bool LoadSimplificationCache(const std::string &path);
     void CreateFurModel(int model_id, int fur_model_id);
     void MoveRagdollPart(const std::string &label, const vec3 &position, float strength_mult) const;
     void FixedRagdollPart(int boneID, const vec3 &position) const;

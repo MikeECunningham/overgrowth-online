@@ -826,6 +826,41 @@ bool CheckFileAccess(const char* path) {
     return checkFileAccess(path);
 }
 
+bool SiblingFiles::Find(const std::string& path, char (&out)[kPathSize], ModID* owner) {
+    const auto slash = path.rfind('/');
+    const auto ordinary = [&]() {
+        return FindFilePath(path.c_str(), out, kPathSize, kDataPaths | kModPaths, true, nullptr, owner) == 0;
+    };
+    if (slash == string::npos || slash == 0 || path.find("/_gen/") != string::npos) return ordinary();
+    if (parent.size() != slash || path.compare(0, slash, parent) != 0) {
+        parent.assign(path, 0, slash);
+        folders.clear();
+    }
+    size_t index = 0;
+    for (const auto* paths : {&mod_paths, &vanilla_data_paths}) {
+        for (int i = 0; i < paths->num_paths; ++i, ++index) {
+            const char* root = paths->paths[i];
+            if (strlen(root) + 1 + path.size() >= kPathSize) return ordinary();
+            // Compare the root as well, in case a mount was replaced.
+            if (index >= folders.size() || folders[index].root != root) {
+                AssemblePath(root, parent.c_str(), out, kPathSize);
+                caseCorrect(out);
+                const bool missing = !CheckFileAccess(out) && (errno == ENOENT || errno == ENOTDIR);
+                folders.resize(index);
+                folders.push_back({root, missing});
+            }
+            if (folders[index].missing || (paths == &mod_paths && SkippedOfMod(path.c_str(), paths->mod_path_ids[i]))) continue;
+            AssemblePath(root, path.c_str(), out, kPathSize);
+            caseCorrect(out);
+            if (CheckFileAccess(out)) {
+                if (owner) *owner = paths->mod_path_ids[i];
+                return true;
+            }
+        }
+    }
+    return ordinary();
+}
+
 void CreateParentDirs(const char* abs_path) {
     createParentDirs(abs_path);
 }

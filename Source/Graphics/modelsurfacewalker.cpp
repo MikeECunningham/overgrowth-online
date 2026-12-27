@@ -22,6 +22,7 @@
 //
 //-----------------------------------------------------------------------------
 #include "modelsurfacewalker.h"
+#include "mesh_topology.h"
 
 #include <Math/vec2math.h>
 #include <Math/vec3math.h>
@@ -100,6 +101,17 @@ vec3 bary_coords(const vec2 &p, const vec2 &a, const vec2 &b, const vec2 &c) {
 }
 
 void ModelSurfaceWalker::AttachTo(const std::vector<float> &vertices, const std::vector<unsigned> &faces) {
+    struct Surface {
+        MeshTopology::Geometry mesh;
+        std::vector<MSWTriInfo> info;
+    };
+    static MeshTopology::Cache<Surface> cache;
+    if (cache.Read([&](const Surface &s) {
+            if (!s.mesh.Matches(vertices, faces)) return false;
+            tri_info = s.info;
+            return true;
+        })) return;
+    tri_info.clear();
     std::vector<int> first_dup;
     GetVertexDuplicates(vertices, first_dup);
 
@@ -166,6 +178,9 @@ void ModelSurfaceWalker::AttachTo(const std::vector<float> &vertices, const std:
         i.edge_length[1] = distance(points[1], points[2]);
         i.edge_length[2] = distance(points[2], points[0]);
     }
+    cache.Remember(vertices.size() * sizeof(float) + faces.size() * sizeof(unsigned) +
+                       tri_info.size() * sizeof(MSWTriInfo),
+                   [&] { return Surface{{vertices, faces}, tri_info}; });
 }
 
 int ModelSurfaceWalker::GetNeighbor(int tri, int neighbor) {
@@ -329,6 +344,7 @@ SWresults ModelSurfaceWalker::Move(SurfaceWalker &sw, vec3 *points, const vec3 &
 }
 
 MSWTriInfo::MSWTriInfo() {
+    edge_swapped[0] = edge_swapped[1] = edge_swapped[2] = false;
     neighbors[0] = -1;
     neighbors[1] = -1;
     neighbors[2] = -1;

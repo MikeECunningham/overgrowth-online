@@ -37,6 +37,12 @@ struct ModelData {
     std::string name;
 };
 
+// An immutable full-resolution expression and the indices it can affect.
+struct MorphModel {
+    int id;
+    std::vector<int> positions, uvs;
+};
+
 class Models {
    private:
     int next_id;
@@ -44,12 +50,20 @@ class Models {
     ModelList models;
     typedef std::map<std::string, int> NameMap;
     NameMap name_map;
-    typedef std::map<int, ModelData*> IDMap;
+    typedef std::map<int, ModelList::iterator> IDMap;
     IDMap id_map;
 
     typedef std::pair<std::string, int> MorphIndex;
-    typedef std::map<MorphIndex, int> MorphMap;
+    typedef std::map<MorphIndex, MorphModel> MorphMap;
     MorphMap morph_map_;
+
+    // One source can be reduced differently by two outfits. The source
+    // and level propose a match, then we compare both channels exactly.
+    struct Leaf {
+        int id;
+        size_t users;
+    };
+    std::map<std::pair<int, int>, Leaf> expression_lods_;
 
    public:
     int AddModel();
@@ -69,8 +83,11 @@ class Models {
         static Models instance;
         return &instance;
     }
-    int LoadModelAsMorph(const std::string& path, int model_id, const std::string& base_model_name);
+    const MorphModel* LoadModelAsMorph(const std::string& path, int model_id, const std::string& base_model_name,
+                                       MorphSource& source, unsigned short& checksum);
     void DeleteModel(int id);
+    int ShareExpression(int source, int lod, int id);
+    void ReleaseExpression(int source, int lod, int id);
     int NumModels();
 };
 

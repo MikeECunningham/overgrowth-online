@@ -156,6 +156,7 @@ Model &Model::operator=(const Model &copy) {
 
     texel_density = copy.texel_density;
 
+    precollapse_num_vertices = copy.precollapse_num_vertices;
     precollapse_vert_reorder = copy.precollapse_vert_reorder;
     optimize_vert_reorder = copy.optimize_vert_reorder;
 
@@ -1650,93 +1651,116 @@ void Model::CopyFacesFromModel(const Model &source_model, const std::vector<int>
     vbo_enabled = true;
 }
 
-void Model::LoadObjMorph(const std::string &rel_path, const std::string &rel_base_path) {
+namespace {
+// Expand into the same face-corner layout used by v3 .mcache files.
+bool ReadMorphCorners(const std::string &path, size_t count, std::vector<GLfloat> &pos, std::vector<GLfloat> &uv) {
+    ObjFileStats stats;
+    GetObjFileStats(path, stats, true);
+    TempModel mesh;
+    LoadTempModel(path, mesh, stats);
+    if (size_t(mesh.fc) * 3 < count) {
+        return false;
+    }
+    pos.resize(count * 3);
+    uv.resize(count * 2);
+    for (size_t i = 0; i < count; ++i) {
+        const size_t vi = mesh.vert_indices[i];
+        const size_t ti = mesh.tex_indices[i];
+        if (vi >= mesh.vertices.size() / 3 || (!mesh.tex_coords.empty() && ti >= mesh.tex_coords.size() / 2)) {
+            return false;
+        }
+        for (int k = 0; k < 3; ++k) {
+            pos[i * 3 + k] = mesh.vertices[vi * 3 + k];
+        }
+        for (int k = 0; k < 2; ++k) {
+            uv[i * 2 + k] = mesh.tex_coords.empty() ? 0.0f : mesh.tex_coords[ti * 2 + k];
+        }
+    }
+    return true;
+}
+}  // namespace
+
+void Model::LoadObjMorph(const std::string &rel_path, const std::string &rel_base_path, const Model &base, MorphSource &source) {
     Dispose();
     char abs_path[kPathSize];
     ModID modsource;
-    if (FindFilePath(rel_path.c_str(), abs_path, kPathSize, kDataPaths | kModPaths, true, NULL, &modsource) == -1) {
+    if (!source.files.Find(rel_path, abs_path, &modsource)) {
         FatalError("Error", "Could not find morph file: \"%s\"", rel_path.c_str());
+        return;
+    }
+    const int count = base.precollapse_num_vertices;
+    if (source.order.empty()) {
+        // Compose both vertex permutations once. Only positions and UVs
+        // have data in a morph, so leave the other channels zero-filled.
+        source.order.reserve(base.optimize_vert_reorder.size());
+        for (const int index : base.optimize_vert_reorder) {
+            if (size_t(index) >= base.precollapse_vert_reorder.size() ||
+                base.precollapse_vert_reorder[index] < 0 || base.precollapse_vert_reorder[index] >= count) {
+                source.order.clear();
+                FatalError("Error", "Invalid vertex order for morph base %s", rel_base_path.c_str());
+                return;
+            }
+            source.order.push_back(base.precollapse_vert_reorder[index]);
+        }
+    }
+    if (count <= 0 || source.order.empty()) {
+        FatalError("Error", "Empty morph base %s", rel_base_path.c_str());
+        return;
     }
 
-    bool load_model = true;
-
-    size_t read_count = 0;
-    unsigned short checksum = Checksum(abs_path);
-    FILE *cache_file = my_fopen((GetWritePath(modsource) + rel_path + ".mcache").c_str(), "rb");
-    if (cache_file) {
-        unsigned short file_checksum = 0;
-        read_count = fread(&file_checksum, sizeof(unsigned short), 1, cache_file);
-        LOG_ASSERT(read_count == 1);
-        unsigned short version;
-        read_count = fread(&version, sizeof(unsigned short), 1, cache_file);
-        LOG_ASSERT(read_count == 1);
-        if (checksum == file_checksum && version == _morph_cache_version) {
-            size_t count = 0;
-            read_count = fread(&count, sizeof(int), 1, cache_file);
-            LOG_ASSERT(read_count == 1);
-            ResizeVertices(count);
-            read_count = fread(&vertices[0], sizeof(GLfloat), count * 3, cache_file);
-            LOG_ASSERT_EQ(read_count, count * 3);
-            read_count = fread(&tex_coords[0], sizeof(GLfloat), count * 2, cache_file);
-            LOG_ASSERT_EQ(read_count, count * 2);
-            load_model = false;
+    checksum = Checksum(abs_path);
+    const std::string path = GetWritePath(modsource) + rel_path + ".mcache";
+    auto &pos = source.vertices;
+    auto &uv = source.uvs;
+    pos.resize(size_t(count) * 3);
+    uv.resize(size_t(count) * 2);
+    bool loaded = false;
+    if (FILE *file = my_fopen(path.c_str(), "rb")) {
+        unsigned short file_checksum, version;
+        int corners;
+        loaded = fread(&file_checksum, sizeof(file_checksum), 1, file) == 1 && file_checksum == checksum &&
+                 fread(&version, sizeof(version), 1, file) == 1 && version == _morph_cache_version &&
+                 fread(&corners, sizeof(corners), 1, file) == 1 && corners == count &&
+                 fread(pos.data(), sizeof(GLfloat), pos.size(), file) == pos.size() &&
+                 fread(uv.data(), sizeof(GLfloat), uv.size(), file) == uv.size();
+        fclose(file);
+    }
+    if (!loaded) {
+        if (source.base_vertices.empty() && !ReadMorphCorners(rel_base_path, count, source.base_vertices, source.base_uvs)) {
+            source.base_vertices.clear();
+            FatalError("Error", "Invalid morph base %s", rel_base_path.c_str());
+            return;
         }
-        fclose(cache_file);
+        if (!ReadMorphCorners(rel_path, count, pos, uv)) {
+            FatalError("Error", "Invalid morph geometry in %s", rel_path.c_str());
+            return;
+        }
+        for (size_t i = 0; i < pos.size(); ++i) {
+            pos[i] -= source.base_vertices[i];
+        }
+        for (size_t i = 0; i < uv.size(); ++i) {
+            uv[i] -= source.base_uvs[i];
+        }
+        if (FILE *file = my_fopen(path.c_str(), "wb")) {
+            fwrite(&checksum, sizeof(checksum), 1, file);
+            fwrite(&_morph_cache_version, sizeof(_morph_cache_version), 1, file);
+            fwrite(&count, sizeof(count), 1, file);
+            fwrite(pos.data(), sizeof(GLfloat), pos.size(), file);
+            fwrite(uv.data(), sizeof(GLfloat), uv.size(), file);
+            fclose(file);
+        }
     }
 
-    if (load_model) {
-        // Load base model to get bounding box
-        ObjFileStats obj_stats;
-        GetObjFileStats(rel_base_path, obj_stats, true);
-        TempModel base_model;
-        LoadTempModel(rel_base_path, base_model, obj_stats);
-        GetObjFileStats(rel_path, obj_stats, true);
-        TempModel morph_model;
-        LoadTempModel(rel_path, morph_model, obj_stats);
-
-        for (unsigned i = 0; i < base_model.fc * 3; ++i) {
-            vertices.push_back(base_model.vertices[base_model.vert_indices[i] * 3 + 0]);
-            vertices.push_back(base_model.vertices[base_model.vert_indices[i] * 3 + 1]);
-            vertices.push_back(base_model.vertices[base_model.vert_indices[i] * 3 + 2]);
+    // Morph deltas never carry normals, tangents or skinning data.
+    vertices.resize(source.order.size() * 3);
+    tex_coords.resize(source.order.size() * 2);
+    for (size_t i = 0; i < source.order.size(); ++i) {
+        const size_t j = source.order[i];
+        for (int k = 0; k < 3; ++k) {
+            vertices[i * 3 + k] = pos[j * 3 + k];
         }
-
-        std::vector<GLfloat> old_tex_coords;
-        for (unsigned i = 0; i < base_model.fc * 3; ++i) {
-            old_tex_coords.push_back(base_model.tex_coords[base_model.tex_indices[i] * 2 + 0]);
-            old_tex_coords.push_back(base_model.tex_coords[base_model.tex_indices[i] * 2 + 1]);
-        }
-
-        std::vector<GLfloat> old_vertices = vertices;
-
-        // Load morph vertices and tex coords
-        vertices.clear();
-        tex_coords.clear();
-        for (unsigned i = 0; i < base_model.fc * 3; ++i) {
-            vertices.push_back(morph_model.vertices[morph_model.vert_indices[i] * 3 + 0]);
-            vertices.push_back(morph_model.vertices[morph_model.vert_indices[i] * 3 + 1]);
-            vertices.push_back(morph_model.vertices[morph_model.vert_indices[i] * 3 + 2]);
-        }
-        for (unsigned i = 0; i < base_model.fc * 3; ++i) {
-            tex_coords.push_back(morph_model.tex_coords[morph_model.tex_indices[i] * 2 + 0]);
-            tex_coords.push_back(morph_model.tex_coords[morph_model.tex_indices[i] * 2 + 1]);
-        }
-
-        for (unsigned i = 0, len = vertices.size(); i < len; ++i) {
-            vertices[i] -= old_vertices[i];
-        }
-        for (unsigned i = 0, len = tex_coords.size(); i < len; ++i) {
-            tex_coords[i] -= old_tex_coords[i];
-        }
-
-        FILE *cache_file = my_fopen((GetWritePath(modsource) + rel_path + ".mcache").c_str(), "wb");
-        if (cache_file) {
-            fwrite(&checksum, sizeof(unsigned short), 1, cache_file);
-            fwrite(&_morph_cache_version, sizeof(unsigned short), 1, cache_file);
-            size_t count = vertices.size() / 3;
-            fwrite(&count, sizeof(int), 1, cache_file);
-            fwrite(&vertices[0], sizeof(GLfloat), count * 3, cache_file);
-            fwrite(&tex_coords[0], sizeof(GLfloat), count * 2, cache_file);
-            fclose(cache_file);
+        for (int k = 0; k < 2; ++k) {
+            tex_coords[i * 2 + k] = uv[j * 2 + k];
         }
     }
 }
