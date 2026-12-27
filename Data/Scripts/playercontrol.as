@@ -198,6 +198,10 @@ void HandleAIEvent(AIEvent event) {
     }
 }
 
+bool OnActorEvent(const string &in topic, const vec3 &in pos, float amount, int source, int kind) {
+    return topic == "nearby_sound";
+}
+
 void MindReceiveMessage(string msg) {
 }
 

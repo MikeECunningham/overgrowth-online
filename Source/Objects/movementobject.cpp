@@ -1945,6 +1945,29 @@ static std::string ASGetMovementObjectPCScript(MovementObject* mo) {
     return mo->scenegraph_->level->GetPCScript(mo);
 }
 
+namespace {
+// Resolve names in the target module, never evaluate script source. The exact
+// signature is constructed here so a caller cannot lie about argument types.
+bool ActorAction(MovementObject* actor, const std::string& name, int count, int a, int b) {
+    if (!actor->as_context || name.empty() || name.size() > 96 ||
+        (name.front() >= '0' && name.front() <= '9') ||
+        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos ||
+        name == "SetTethered") return false;  // Requires the online ownership transfer in Execute.
+    if (actor->SuppressScriptEvent()) return true;
+    const char* suffix[] = {"()", "(int)", "(int,int)"};
+    return actor->as_context->CallActorAction("void " + name + suffix[count], a, b, count);
+}
+bool ActorAction0(MovementObject* actor, const std::string& name) {
+    return ActorAction(actor, name, 0, 0, 0);
+}
+bool ActorAction1(MovementObject* actor, const std::string& name, int a) {
+    return ActorAction(actor, name, 1, a, 0);
+}
+bool ActorAction2(MovementObject* actor, const std::string& name, int a, int b) {
+    return ActorAction(actor, name, 2, a, b);
+}
+}  // namespace
+
 void DefineMovementObjectTypePublic(ASContext* as_context) {
     as_context->RegisterGlobalProperty("const int _awake", (void*)&MovementObject::_awake);
     as_context->RegisterGlobalProperty("const int _unconscious", (void*)&MovementObject::_unconscious);
@@ -1990,6 +2013,10 @@ void DefineMovementObjectTypePublic(ASContext* as_context) {
     // Keeping ReceiveMessage for compatibility
     as_context->RegisterObjectMethod("MovementObject", "void ReceiveMessage(const string &in)", asMETHOD(MovementObject, ReceiveScriptMessage), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void ReceiveScriptMessage(const string &in)", asMETHOD(Object, ReceiveScriptMessage), asCALL_THISCALL);
+    as_context->RegisterObjectMethod("MovementObject", "bool TryActorAction(const string &in)", asFUNCTION(ActorAction0), asCALL_CDECL_OBJFIRST);
+    as_context->RegisterObjectMethod("MovementObject", "bool TryActorAction(const string &in, int)", asFUNCTION(ActorAction1), asCALL_CDECL_OBJFIRST);
+    as_context->RegisterObjectMethod("MovementObject", "bool TryActorAction(const string &in, int, int)", asFUNCTION(ActorAction2), asCALL_CDECL_OBJFIRST);
+    as_context->RegisterObjectMethod("MovementObject", "void ReceiveActorEvent(const string &in, const vec3 &in, float, int, int, const string &in)", asMETHOD(MovementObject, ReceiveActorEvent), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void QueueScriptMessage(const string &in)", asMETHOD(Object, QueueScriptMessage), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "int GetID()", asMETHOD(MovementObject, GetID), asCALL_THISCALL);
     as_context->RegisterObjectMethod("MovementObject", "void SetRotationFromFacing(vec3 facing)", asMETHOD(MovementObject, SetRotationFromFacing), asCALL_THISCALL);
@@ -4340,11 +4367,23 @@ void MovementObject::SetEnabled(bool val) {
     }
 }
 
-void MovementObject::ReceiveMessage(std::string msg) {
-    if (Online::Instance()->IsActive() && Online::Instance()->hotspot_event_depth > 0 &&
-        (network_proxy || OnlineClockMs() < net_revive_grace_ms)) {
-        return;  // Overgrowth Online: a hotspot (lava's "ignite"): the owner's hotspot does it
+bool MovementObject::SuppressScriptEvent() const {
+    // A network hotspot (e.g. lava) is handled on the owner's machine.
+    return Online::Instance()->IsActive() && Online::Instance()->hotspot_event_depth > 0 &&
+           (network_proxy || OnlineClockMs() < net_revive_grace_ms);
+}
+
+void MovementObject::ReceiveActorEvent(const std::string& topic, const vec3& position, float amount,
+                                       int source, int kind, const std::string& fallback) {
+    if (!as_context || !BeginScriptMessage(fallback)) return;
+    if (!SuppressScriptEvent() && !as_context->DeliverActorEvent(topic, position, amount, source, kind)) {
+        ReceiveMessage(fallback);
     }
+    EndScriptMessage();
+}
+
+void MovementObject::ReceiveMessage(std::string msg) {
+    if (SuppressScriptEvent()) return;
     ASArglist args;
     args.AddObject((void*)&msg);
     as_context->CallScriptFunction(as_funcs.receive_message, &args);

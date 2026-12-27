@@ -291,6 +291,9 @@ class Object {
     void UpdateTransform();
     virtual void Moved(Object::MoveType type);
     // These are accessed via ReceiveObjectMessage()
+    // Keep typed and legacy delivery on the same re-entrancy budget.
+    bool BeginScriptMessage(const std::string& fallback);
+    void EndScriptMessage() { --receive_depth; }
     virtual void Draw() {}
     virtual void SaveShadow() {}
     virtual void LoadShadow() {}

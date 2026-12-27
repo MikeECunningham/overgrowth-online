@@ -152,19 +152,9 @@ ASContext::ASContext(const char *name, const ASData &as_data) : scenegraph(as_da
 
 std::stack<ASContext *> active_context_stack;
 
-void ASContext::run(asIScriptFunction *func, const ASArglist *args_ptr, ASArg *return_val) {
-    LOGS << "Pushing a new callstack " << this << std::endl;
-    active_context_stack.push(this);
-    ctx->PushState();
-
-    int r = ctx->Prepare(func);
-    if (r < 0) {
-        FatalError("Error", "Failed to prepare the context for function: \"%s\"", func->GetName());
-    }
-
-    // Set args
+static void SetScriptArguments(asIScriptContext *ctx, const void *args_ptr) {
     if (args_ptr) {
-        const ASArglist &args = *args_ptr;
+        const ASArglist &args = *static_cast<const ASArglist *>(args_ptr);
         for (unsigned i = 0; i < args.size(); i++) {
             const ASArgType &type = args[i].type;
             switch (type) {
@@ -200,6 +190,71 @@ void ASContext::run(asIScriptFunction *func, const ASArglist *args_ptr, ASArg *r
             }
         }
     }
+}
+
+void ASContext::run(asIScriptFunction *func, const ASArglist *args_ptr, ASArg *return_val) {
+    Invoke(func, args_ptr, args_ptr ? SetScriptArguments : nullptr, return_val);
+}
+
+// Arguments are borrowed only through synchronous Prepare/Execute. No lists,
+// JSON temporaries or per-field allocations in the actor event path.
+bool ASContext::DeliverActorEvent(const std::string &topic, const vec3 &position, float amount, int source, int kind) {
+    static const std::string accept = "void AcceptActorEvents()";
+    static const std::string callback = "bool OnActorEvent(const string &in, const vec3 &in, float, int, int)";
+    if (!module.GetFunctionID(accept)) return false;
+    auto *fn = module.GetFunctionID(callback);
+    if (!fn) return false;
+    struct Args {
+        const std::string &topic;
+        const vec3 &position;
+        float amount;
+        int source, kind;
+    };
+    const Args event{topic, position, amount, source, kind};
+    bool handled = true;  // Never retry after an exception or a suspended callback.
+    const auto populate = [](asIScriptContext *ctx, const void *raw) {
+        const auto &e = *static_cast<const Args *>(raw);
+        ctx->SetArgAddress(0, const_cast<std::string *>(&e.topic));
+        ctx->SetArgAddress(1, const_cast<vec3 *>(&e.position));
+        ctx->SetArgFloat(2, e.amount);
+        ctx->SetArgDWord(3, e.source);
+        ctx->SetArgDWord(4, e.kind);
+    };
+    Invoke(fn, &event, populate, nullptr, &handled);
+    return handled;
+}
+
+bool ASContext::CallActorAction(const std::string &declaration, int a, int b, int count) {
+    auto *fn = module.GetFunctionID(declaration);
+    if (!fn) return false;
+    if (active_context_stack.size() >= 32) {
+        if (auto *caller = asGetActiveContext()) caller->SetException("Actor action recursion limit");
+        return true;  // Retrying via Execute would immediately hit the same cycle.
+    }
+    struct Args {
+        int a, b, count;
+    };
+    const Args args{a, b, count};
+    const auto populate = [](asIScriptContext *ctx, const void *raw) {
+        const auto &a = *static_cast<const Args *>(raw);
+        if (a.count >= 1) ctx->SetArgDWord(0, a.a);
+        if (a.count >= 2) ctx->SetArgDWord(1, a.b);
+    };
+    Invoke(fn, &args, populate, nullptr);
+    return true;
+}
+
+void ASContext::Invoke(asIScriptFunction *func, const void *args_ptr, SetArguments set_args, ASArg *return_val, bool *handled) {
+    LOGS << "Pushing a new callstack " << this << std::endl;
+    active_context_stack.push(this);
+    ctx->PushState();
+
+    int r = ctx->Prepare(func);
+    if (r < 0) {
+        FatalError("Error", "Failed to prepare the context for function: \"%s\"", func->GetName());
+    }
+
+    if (set_args) set_args(ctx, args_ptr);
 
     Jobs::CheckNotInJob("a script call");  // (Overgrowth Online: scripts stay out of the job system)
     Sampler::PushScript(ctx);  // (Overgrowth Online: what the test bridge's profiler sees running)
@@ -229,6 +284,7 @@ void ASContext::run(asIScriptFunction *func, const ASArglist *args_ptr, ASArg *r
         } else if (r != asEXECUTION_SUSPENDED)
             LOGE << "The script ended for some unforeseen reason (" << r << ")." << std::endl;
     } else {
+        if (handled) *handled = ctx->GetReturnByte() != 0;
         if (return_val) {
             switch (return_val->type) {
                 case _as_char:

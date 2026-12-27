@@ -59,9 +59,14 @@ class Situation {
     array<KnownChar> known_chars;
     array<KnownItem> known_items;
     array<LookTarget> look_targets;
+    // Direct-mapped hints are bounded even for sparse or recycled object IDs.
+    // They are never used for iteration. A collision, removal or restore just
+    // falls through to the ordinary ordered search.
+    array<uint> character_slots;
 
     void clear() {
         known_chars.resize(0);
+        character_slots.resize(0);
         known_items.resize(0);
         look_targets.resize(0);
     }
@@ -71,33 +76,29 @@ class Situation {
         Object@ obj = ReadObjectFromID(id);
         EntityType type = obj.GetType();
         if(type == _movement_object){
-            if(ReadCharacterID(id).static_char){
-                return;
-            }
-            for(uint i=0; i<known_chars.size(); ++i){
-                if(known_chars[i].id == id){
-                    already_known = i;
-                    break;
-                }
-            }
+            MovementObject@ char = ReadCharacterID(id);
+            if(char.static_char) return;
+            already_known = KnownID(id);
             if(already_known == -1){
                 already_known = known_chars.size();
                 KnownChar kc;
                 kc.id = id;
                 known_chars.push_back(kc);
+                if(character_slots.size() != 256) character_slots.resize(256);
+                character_slots[uint(id) & 255] = uint(already_known);
                 //Print("New char seen\n");
             } else {
                 //Print("Char already seen\n");
             }
             known_chars[already_known].interest = 1.0f;
-            MovementObject@ char = ReadCharacterID(known_chars[already_known].id);
             known_chars[already_known].friendly = this_mo.OnSameTeam(char);
             known_chars[already_known].knocked_out = char.GetIntVar("knocked_out");
             known_chars[already_known].last_seen_time = time;
             known_chars[already_known].last_known_position = char.position;
             known_chars[already_known].last_known_velocity = char.velocity;
         } else if(type == _item_object){
-            for(uint i=0; i<known_items.size(); ++i){
+            uint item_count = known_items.size();
+            for(uint i=0; i<item_count; ++i){
                 if(known_items[i].id == id){
                     already_known = i;
                     break;
@@ -118,37 +119,37 @@ class Situation {
     }
 
     bool KnowsAbout(int id) {
-        for(uint i=0; i<known_chars.size(); ++i){
-            if(known_chars[i].id == id){
-                return true;
-            }
-        }
-        return false;
+        return KnownID(id) >= 0;
     }
-    
+
     int KnownID(int id) {
-        for(uint i=0; i<known_chars.size(); ++i){
-            if(known_chars[i].id == id){
-                return i;
+        uint count = known_chars.size();
+        if(count == 0) return -1;
+        if(character_slots.size() != 256) character_slots.resize(256);
+        uint slot = uint(id) & 255;
+        uint hint = character_slots[slot];
+        if(hint < count && known_chars[hint].id == id) return int(hint);
+        for(uint i = 0; i < count; ++i) {
+            if(known_chars[i].id == id) {
+                character_slots[slot] = i;
+                return int(i);
             }
         }
         return -1;
     }
 
     void MovementObjectDeleted(int id) {
-        for(uint i=0; i<known_chars.size(); ++i){
-            if(known_chars[i].id == id){
-                known_chars.removeAt(i);
-                return;
-            }
-        }
+        int index = KnownID(id);
+        if(index >= 0) known_chars.removeAt(index);
     }
 
     void GetLookTarget(LookTarget& lt){
-        for(uint i=0; i<known_chars.size(); ++i){
+        uint visible_count = known_chars.size();
+        for(uint i=0; i<visible_count; ++i){
             // Overhaul: forget characters that were deleted (their ids get reused)
             if(!MovementObjectExists(known_chars[i].id)){
                 known_chars.removeAt(i);
+                --visible_count;
                 --i;
                 continue;
             }
@@ -157,7 +158,7 @@ class Situation {
             known_chars[i].interest = max(0.0f,min(1.0f,known_chars[i].interest));
         }
         look_targets.resize(0);
-        for(uint i=0; i<known_chars.size(); ++i){
+        for(uint i=0; i<visible_count; ++i){
             if (ObjectExists(known_chars[i].id)) {
                 LookTarget new_lt;
                 new_lt.id = known_chars[i].id;
@@ -226,7 +227,8 @@ class Situation {
         int closest_id = -1;
         float closest_dist = 0.0f;
 
-        for(uint i=0; i<known_chars.size(); ++i){
+        uint count = known_chars.size();
+        for(uint i=0; i<count; ++i){
             if(!known_chars[i].friendly){
                 if( MovementObjectExists(known_chars[i].id) ) {
                     MovementObject@ char = ReadCharacterID(known_chars[i].id);
@@ -246,6 +248,7 @@ class Situation {
                 } else {                    
                     Log(warning, "Character " + known_chars[i].id + " appears to have disappeared.");
                     MovementObjectDeleted(known_chars[i].id);
+                    count = known_chars.size();
                     i--;
                 }
             }

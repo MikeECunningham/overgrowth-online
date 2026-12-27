@@ -260,6 +260,9 @@ class MovementObject : public Object {
     void AttachItemToSlot(int which, AttachmentType type, bool mirrored);
     void AttachItemToSlotEditor(int which, AttachmentType type, bool mirrored, const AttachmentRef& attachment_ref, bool from_socket = false);
     void RemovePhysicsShapes();
+    bool SuppressScriptEvent() const;
+    void ReceiveActorEvent(const std::string& topic, const vec3& position, float amount,
+                           int source, int kind, const std::string& fallback);
     void ReceiveMessage(std::string msg);
     void UpdateScriptParams() override;
     void SetRotationFromFacing(vec3 facing);

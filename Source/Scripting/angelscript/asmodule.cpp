@@ -1912,7 +1912,11 @@ asIScriptFunction* ASModule::GetFunctionID(const std::string& function_name) {
     asIScriptFunction* func;
     if (iter == func_map_.end()) {
         func = module_->GetFunctionByDecl(function_name.c_str());
-        func_map_.insert(std::pair<std::string, asIScriptFunction*>(function_name, func));
+        // Actions can be named dynamically. Cache common optional hooks but
+        // do not let generated names retain unbounded misses per character.
+        if (func || func_map_.size() < 256) {
+            func_map_.emplace(function_name, func);
+        }
     } else {
         func = iter->second;
     }

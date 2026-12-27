@@ -358,7 +358,7 @@ void Object::ReceiveObjectMessageVAList(OBJECT_MSG::Type type, va_list args) {
     }
 }
 
-void Object::ReceiveScriptMessage(const std::string &msg) {
+bool Object::BeginScriptMessage(const std::string &msg) {
     receive_depth++;
     if (receive_depth > 8) {
         LOGW << "Deep stack on receive scripts... message: \"" << msg << "\" count: " << receive_depth << std::endl;
@@ -366,10 +366,16 @@ void Object::ReceiveScriptMessage(const std::string &msg) {
     if (receive_depth > 32) {
         LOGE << "I've gotten recursed 32 times now, assuming we're in a loop, queueing this message instead \"" << msg << "\"" << std::endl;
         ReceiveObjectMessage(OBJECT_MSG::QUEUE_SCRIPT, &msg);
-    } else {
-        ReceiveObjectMessage(OBJECT_MSG::SCRIPT, &msg);
+        EndScriptMessage();
+        return false;
     }
-    receive_depth--;
+    return true;
+}
+
+void Object::ReceiveScriptMessage(const std::string &msg) {
+    if (!BeginScriptMessage(msg)) return;
+    ReceiveObjectMessage(OBJECT_MSG::SCRIPT, &msg);
+    EndScriptMessage();
 }
 
 void Object::QueueScriptMessage(const std::string &msg) {

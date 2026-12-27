@@ -58,6 +58,7 @@ struct ASData {
     ASData() : scenegraph(NULL), gui(NULL) {}
 };
 
+class vec3;
 class ASContext {
    public:
     std::string angelscript_error_string;
@@ -80,6 +81,9 @@ class ASContext {
 
     std::string context_name;
 
+    using SetArguments = void (*)(asIScriptContext*, const void*);
+    void Invoke(asIScriptFunction* func, const void* args, SetArguments set_args, ASArg* result, bool* handled = nullptr);
+
     fixed_array<ASExpectedFunction, 64> expected_functions;
 
    public:
@@ -90,6 +94,9 @@ class ASContext {
     ASContext(const char* name, const ASData& as_data);
     ~ASContext();
     void run(asIScriptFunction* func, const ASArglist* args_ptr, ASArg* return_val);
+    // Call only if this script opted into both typed delivery and a handler.
+    bool DeliverActorEvent(const std::string& topic, const vec3& position, float amount, int source, int kind);
+    bool CallActorAction(const std::string& declaration, int a, int b, int count);
     bool LoadScript(const Path& path);
 
     bool HasFunction(ASFunctionHandle handle);

@@ -1045,6 +1045,26 @@ float move_delay = 0.0f;
 float repulsor_delay = 0.0f;
 float jump_delay = 0.0f;
 
+void HearActorSound(const vec3 &in pos, float max_range, int id, SoundType type) {
+    if(species == _rabbit) {
+        max_range *= 2.0f;
+    }
+
+    if(params.HasParam("Hearing Modifier")) {
+        max_range *= params.GetFloat("Hearing Modifier");
+    }
+
+    if(distance(this_mo.position, pos) < max_range) {
+        NotifySound(id, pos, type);
+    }
+}
+
+bool OnActorEvent(const string &in topic, const vec3 &in pos, float amount, int source, int kind) {
+    if(topic != "nearby_sound") return false;
+    HearActorSound(pos, amount, source, SoundType(kind));
+    return true;
+}
+
 void MindReceiveMessage(string msg) {
     TokenIterator token_iter;
     token_iter.Init();
@@ -1126,17 +1146,7 @@ void MindReceiveMessage(string msg) {
             }
         }
 
-        if(species == _rabbit) {
-            max_range *= 2.0f;
-        }
-
-        if(params.HasParam("Hearing Modifier")) {
-            max_range *= params.GetFloat("Hearing Modifier");
-        }
-
-        if(distance(this_mo.position, pos) < max_range) {
-            NotifySound(id, pos, type);
-        }
+        HearActorSound(pos, max_range, id, type);
     }
 }
 
@@ -1307,7 +1317,8 @@ int GetClosestKnownThreat() {
     int closest_enemy = -1;
     float closest_dist = 0.0f;
 
-    for(uint i = 0; i < situation.known_chars.size(); ++i) {
+    uint count = situation.known_chars.size();
+    for(uint i = 0; i < count; ++i) {
         if(!situation.known_chars[i].friendly && situation.known_chars[i].knocked_out == _awake) {
             MovementObject@ char = ReadCharacterID(situation.known_chars[i].id);
             float dist = distance_squared(situation.known_chars[i].last_known_position, this_mo.position);
@@ -1460,7 +1471,9 @@ void AllyInfo() {
                         char.GetIntVar("group_leader") == -1 &&
                         char.QueryIntFunction("int IsAggro()") == 1 &&
                         (target_known || distance_squared(char.position, ReadCharacterID(chase_target_id).position) < 9.0)) {
-                    char.Execute("AddFollower(" + this_mo.GetID() + ");");
+                    if(!char.TryActorAction("AddFollower", this_mo.GetID())) {
+                        char.Execute("AddFollower(" + this_mo.GetID() + ");");
+                    }
                     group_leader = char.GetID();
                     break;
                 }
@@ -1469,7 +1482,9 @@ void AllyInfo() {
             MovementObject@ char = ReadCharacterID(group_leader);
 
             if(char.GetIntVar("knocked_out") != _awake || char.GetIntVar("state") == _ragdoll_state || char.GetIntVar("group_leader") != -1 || distance_squared(char.position, ReadCharacterID(chase_target_id).position) > 9.0) {
-                char.Execute("RemoveFollower(" + this_mo.GetID() + ");");
+                if(!char.TryActorAction("RemoveFollower", this_mo.GetID())) {
+                    char.Execute("RemoveFollower(" + this_mo.GetID() + ");");
+                }
                 group_leader = -1;
             }
         } else if(rand() % 100 == 0) {
@@ -1482,7 +1497,9 @@ void AllyInfo() {
 
         if(group_leader != -1) {
             MovementObject@ char = ReadCharacterID(group_leader);
-            char.Execute("RemoveFollower(" + this_mo.GetID() + ");");
+            if(!char.TryActorAction("RemoveFollower", this_mo.GetID())) {
+                char.Execute("RemoveFollower(" + this_mo.GetID() + ");");
+            }
             group_leader = -1;
         }
     }
