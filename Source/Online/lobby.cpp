@@ -86,6 +86,11 @@ bool Normalize(Json::Value& card) {
         if (!card.isMember(key)) card[key] = "";
         if (!card[key].isString()) return false;
     }
+    // These fields are optional for the stock camp and existing presets.
+    for (auto key : {"variant_of", "variant_name"}) {
+        if (card[key].isNull()) card[key] = "";
+        if (!card[key].isString()) return false;
+    }
     auto path = card["level"].asString();
     auto mode = card["mode"].asString();
     if (mode.empty() && path.empty()) return true;
@@ -292,11 +297,20 @@ bool Lobby::MayBuild(int player) const {
 
 std::string Lobby::Preset(const std::string& action, const std::string& name) {
     if (!IsHost() || GetState() != State::kCamp) return "";
-    const std::string dir = GetWritePath(CoreGameModID) + "Data/OvergrowthOnline/lobby_presets/";
+    const bool rules_only = action.compare(0, 6, "rules_") == 0;
+    const std::string op = rules_only ? action.substr(6) : action;
+    auto card = Rules();
+    const auto mode = card.get("mode", "").asString();
+    if (rules_only && mode != "arena" && mode != "story" && mode != "build") return "";
+    const std::string folder = rules_only ? "lobby_rules/" + mode : "lobby_presets";
+    const std::string dir = GetWritePath(CoreGameModID) + "Data/OvergrowthOnline/" + folder + "/";
     auto valid = [](const std::string& s) {
-        return !s.empty() && s.size() <= 24 && s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-") == std::string::npos;
+        if (s.empty() || s.size() > 24 || s.find_first_not_of(' ') == std::string::npos || s.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-") != std::string::npos) return false;
+        const std::string lower = FileName(s);
+        if (lower == "con" || lower == "prn" || lower == "aux" || lower == "nul") return false;
+        return lower.size() != 4 || (lower.substr(0, 3) != "com" && lower.substr(0, 3) != "lpt") || lower[3] < '1' || lower[3] > '9';
     };
-    if (action == "list") {
+    if (op == "list") {
         std::vector<std::string> files;
         if (fileExist(dir.c_str())) getDeepManifest(dir.c_str(), "", files);
         std::sort(files.begin(), files.end());
@@ -310,24 +324,50 @@ std::string Lobby::Preset(const std::string& action, const std::string& name) {
         return list;
     }
     if (!valid(name)) return "";
-    std::string path = dir + name + ".json";
-    if (action == "save") {
-        std::string data = Card();
+    const std::string path = dir + name + ".json";
+    if (op == "exists") return fileExist(path.c_str()) ? name : "";
+    if (op == "delete") return os_deletefile(path.c_str()) == 0 ? name : "";
+
+    // Full expedition presets include the map. Rule sets travel to any other
+    // map of the same mode, including the user's selected build of that map.
+    const char* identity[] = {"level", "level_id", "campaign", "title", "thumb", "variant_of", "variant_name"};
+    if (op == "save" || op == "replace") {
+        if (mode.empty() || (op == "save" && fileExist(path.c_str()))) return "";
+        if (rules_only) {
+            for (const auto* field : identity) card.removeMember(field);
+        }
+        std::string data = Write(card);
+        if (data.size() > 8192) return "";
         CreateParentDirs(path);
-        FILE* file = my_fopen(path.c_str(), "wb");
+        const auto pending = path + ".tmp";
+        FILE* file = my_fopen(pending.c_str(), "wb");
         if (!file) return "";
         bool ok = fwrite(data.data(), 1, data.size(), file) == data.size();
-        return fclose(file) == 0 && ok ? name : "";
+        if (fclose(file) == 0 && ok && os_movefile(pending.c_str(), path.c_str()) == 0) return name;
+        os_deletefile(pending.c_str());
+        return "";
     }
-    if (action == "load") {
+    if (op == "load") {
         FILE* file = my_fopen(path.c_str(), "rb");
         if (!file) return "";
         char buf[8193];
         size_t n = fread(buf, 1, sizeof(buf), file);
+        const bool ok = !ferror(file);
         fclose(file);
         Json::Value parsed;
-        std::string data(buf, n);
-        if (n > 8192 || !Json::Reader().parse(data, parsed) || !Normalize(parsed)) return "";
+        if (!ok || n > 8192 || !ReadObject(std::string(buf, n), &parsed)) return "";
+        if (rules_only) {
+            if (parsed["mode"] != mode) return "";
+            for (const auto* field : identity) {
+                if (card.isMember(field))
+                    parsed[field] = card[field];
+                else
+                    parsed.removeMember(field);
+            }
+        }
+        if (!Normalize(parsed)) return "";
+        const std::string data = Write(parsed);
+        if (data.size() > 8192) return "";
         SetCard(data);
         return name;
     }

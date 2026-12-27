@@ -17,6 +17,7 @@
 #include "menu_common.as"
 #include "camp/character_picker.as"
 #include "camp/look_camera.as"
+#include "camp/variants.as"
 #include "arena/side_colors.as"
 #include "arena/weapons.as"
 
@@ -261,7 +262,7 @@ void CampUpdate() {
     }
     ReadyShortcut();
     UpdateFire();
-    if(picker == "presets") preset_name.Update();
+    if(picker == "presets" && confirm_op == "") preset_name.Update();
     if(picker == "access" || picker == "people") camp_field.Update();
 
     if(Online_LobbyIsHost()) {
@@ -929,6 +930,11 @@ void Launch() {
             return;
         }
     }
+    if(card["variant_of"].asString() != "" && !FileExists(level_path)) {
+        Online_LobbyCancel();
+        Notice("This build is missing. Choose another build.");
+        return;
+    }
     launched = true;
     Online_LobbyLaunched();
     string campaign = card["campaign"].asString();
@@ -936,7 +942,7 @@ void Launch() {
     if(campaign != "") {
         SetCampaignID(campaign);
     }
-    if(campaign != "" && level_id != "") {
+    if(campaign != "" && level_id != "" && card["variant_of"].asString() == "") {
         LoadLevelID(level_id);
     } else {
         LoadLevel(level_path);
@@ -973,7 +979,11 @@ string Thumb(const string &in path) {
 // A map pick replaces the identity only. Leave missing rules to Lobby's defaults
 // on a mode change. Built-in presets supply a fresh card of their own.
 JSONValue MapCard(JSONValue current, string mode) {
-    if(current["mode"].asString() == mode) return current;
+    if(current["mode"].asString() == mode) {
+        current["variant_of"] = JSONValue("");
+        current["variant_name"] = JSONValue("");
+        return current;
+    }
     JSONValue card(JSONobjectValue);
     card["mode"] = JSONValue(mode);
     return card;
@@ -1304,32 +1314,17 @@ void WeaponsPanel(float W, JSONValue card) {
     }
 }
 
-void ChoiceList(float W, bool presets) {
+void ChoiceList(float W) {
     vec2 at(W*0.5f - 800, 205);
     Panel(at, vec2(1600, 970), kPanel);
-    array<string> names = {"Story night", "Arena brawl", "Build together"};
-    if(presets) {
-        string saved = Online_LobbyPreset("list", "");
-        array<string>@ list = saved.split("|");
-        for(uint i = 0; i < list.size(); ++i) if(list[i] != "") names.insertLast(list[i]);
-        Text("Presets", board_head_font, at + vec2(60, 35));
-        IMDivider field(DOHorizontal);
-        preset_name.text_font = board_text_font;
-        preset_name.max_length = 18;
-        preset_name.default_text = "Preset name";
-        AddTextInput(field, preset_name, "preset_name");
-        root.addFloatingElement(field, "preset_text", at + vec2(450, 30), 6);
-        Button("Save preset", "preset_save", at + vec2(1020, 25), 475, Lobby()["card"]["mode"].asString() != "");
-    } else {
-        names = picker == "mod_levels" ? mod_titles : build_titles;
-        Text(picker == "mod_levels" ? "Mods' levels" : "Build a level", board_head_font, at + vec2(60,35));
-    }
+    array<string> names = picker == "mod_levels" ? mod_titles : build_titles;
+    Text(picker == "mod_levels" ? "Mods' levels" : "Build a level", board_head_font, at + vec2(60,35));
     int pages = max(1, (int(names.size())+11)/12);
     picker_page = max(0, min(picker_page, pages - 1));
     for(int i = 0; i < 12; ++i) {
         int k = picker_page*12 + i;
         if(k >= int(names.size())) break;
-        Button(CampShort(names[k], 23), (presets ? "preset_load " : picker == "mod_levels" ? "mod_level " : "build_file ") + k, at + vec2(55 + (i%2)*775, 150 + (i/2)*110), 700);
+        Button(CampShort(names[k], 23), (picker == "mod_levels" ? "mod_level " : "build_file ") + k, at + vec2(55 + (i%2)*775, 150 + (i/2)*110), 700);
     }
     Button("Prev", "pick_page -1", at + vec2(55, 835), 150, picker_page > 0);
     Text((picker_page+1) + " / " + pages, board_text_font, at + vec2(240, 850));
@@ -1624,7 +1619,9 @@ void BuildBoard() {
     }
     if(picker == "rules" && state == "camp") { RulesPanel(W, lobby); return; }
     if(picker == "weapons" && Online_LobbyIsHost() && state == "camp") { WeaponsPanel(W, lobby["card"]); return; }
-    if((picker == "build" || picker == "mod_levels" || picker == "presets") && state == "camp") { ChoiceList(W, picker == "presets"); return; }
+    if((picker == "build" || picker == "mod_levels") && state == "camp") { ChoiceList(W); return; }
+    if(picker == "presets" && state == "camp") { PresetPanel(W, lobby["card"]); return; }
+    if(picker == "map_builds" && state == "camp") { MapBuildPanel(W, lobby["card"]); return; }
     if(picker != "" && Online_LobbyIsHost() && state == "camp") {
         BuildPicker(W, H);
         return;
@@ -1666,8 +1663,11 @@ void BuildBoard() {
     // Right: the next expedition
     vec2 right(W - 70.0f - panel_size.x, 220.0f);
     Panel(right, panel_size, kPanel);
-    Text("Next expedition", board_head_font, right + vec2(40.0f, 30.0f));
     JSONValue card = lobby["card"];
+    if(Online_LobbyIsHost() && state == "camp" && card["level"].asString() != "" && !IsGenerated(card)) {
+        Text("Next up", board_head_font, right + vec2(40, 30));
+        Button("Builds", "map_builds", right + vec2(430, 14), 215);
+    } else Text("Next expedition", board_head_font, right + vec2(40, 30));
     vec2 thumb_at = right + vec2(40.0f, 110.0f);
     vec2 thumb_size(600.0f, 338.0f);
     Panel(thumb_at - vec2(8.0f), thumb_size + vec2(16.0f), vec4(0.2f, 0.2f, 0.2f, 1.0f));
@@ -1683,8 +1683,14 @@ void BuildBoard() {
         card_title = "Not chosen yet";
     }
     array<string>@ title_parts = card_title.split(": ");
-    Text(title_parts.length() > 1 ? CampShort(title_parts[0], 24) : "", board_dim_font, thumb_at + vec2(0.0f, 360.0f));
-    Text(CampShort(title_parts[title_parts.length() - 1], 16), board_name_font, thumb_at + vec2(0.0f, 398.0f));
+    string parent_title = title_parts.length() > 1 ? title_parts[0] : "";
+    string map_name = title_parts[title_parts.length() - 1];
+    if(card["variant_name"].asString() != "") {
+        parent_title = map_name;
+        map_name = card["variant_name"].asString();
+    }
+    Text(CampShort(parent_title, 24), board_dim_font, thumb_at + vec2(0.0f, 360.0f));
+    Text(CampShort(map_name, 16), board_name_font, thumb_at + vec2(0.0f, 398.0f));
     string mode = card["mode"].asString();
     bool host = Online_LobbyIsHost();
     string detail = "";
@@ -1907,7 +1913,7 @@ void HandleMessage(IMMessage@ message) {
         string no = name == "again" ? Online_LobbyOpposition() : "";  // (an arena nobody would face anybody in)
         if(no != "") Notice("Can't start: " + no + ".");
         else Online_LobbyRequest(name, "");
-    } else if(name == "rules" || name == "presets" || name == "builders") {
+    } else if(name == "rules" || name == "builders") {
         picker = name;
         picker_page = 0;
         ui_dirty = true;
@@ -1946,22 +1952,50 @@ void HandleMessage(IMMessage@ message) {
     } else if(name == "build_file") {
         BuildCard(atoi(parts[1]), card);
         picker = "";
-    } else if(name == "preset_name") {
+    } else if(Online_LobbyIsHost() && (name == "presets" || name == "rule_sets")) {
+        ShowPresets(name == "rule_sets");
+    } else if(Online_LobbyIsHost() && name == "map_builds") {
+        ShowMapBuilds(card);
+    } else if(Online_LobbyIsHost() && name == "use_build" && parts.length() > 1 && picker == "map_builds") {
+        UseBuild(card, atoi(parts[1]));
+    } else if(Online_LobbyIsHost() && name == "edit_build" && picker == "map_builds") {
+        card["mode"] = JSONValue("build");
+        card["campaign"] = JSONValue("");
+        card["level_id"] = JSONValue("");
+        card["chosen"] = JSONValue(false);
+        card["frozen"] = JSONValue(true);
+        CommitCard(card);
+        picker = "";
+    } else if(picker == "presets" && name == "preset_name") {
         preset_name.Activate();
-    } else if(name == "preset_save") {
-        string saved = Online_LobbyPreset("save", preset_name.GetText());
+    } else if(picker == "presets" && name == "preset_save" && confirm_op == "") {
+        string file = preset_name.GetText();
         preset_name.Deactivate();
-        picker = "";
-        Notice(saved == "" ? "Use letters, spaces or numbers" : "Saved " + saved);
-    } else if(name == "preset_load") {
+        if(Online_LobbyPreset(PresetOp("exists"), file) != "") {
+            confirm_file = file;
+            confirm_op = "replace";
+            ui_dirty = true;
+        } else SavePreset(file, "save");
+    } else if(picker == "presets" && name == "preset_delete" && parts.length() > 1) {
         int i = atoi(parts[1]);
-        if(i < 3) CampBuiltin(i);
-        else {
-            array<string>@ list = Online_LobbyPreset("list","").split("|");
-            if(i-3 < int(list.length())) Online_LobbyPreset("load",list[i-3]);
+        if(i >= 0 && i < int(preset_files.length())) {
+            preset_name.Deactivate();
+            confirm_file = preset_files[i];
+            confirm_op = "delete";
+            ui_dirty = true;
         }
-        picker = "";
+    } else if(picker == "presets" && name == "preset_cancel") {
+        confirm_op = "";
         ui_dirty = true;
+    } else if(picker == "presets" && name == "preset_confirm") {
+        string file = confirm_file;
+        if(confirm_op == "replace") SavePreset(file, "replace");
+        else if(confirm_op == "delete") {
+            if(Online_LobbyPreset(PresetOp("delete"), file) == "") Notice("Could not delete " + file);
+            ShowPresets(rules_only);
+        }
+    } else if(picker == "presets" && name == "preset_load" && parts.length() > 1 && confirm_op == "") {
+        LoadPreset(atoi(parts[1]));
     } else if(name == "ready") {
         Online_LobbyRequest("ready", "1");
     } else if(name == "unready") {
@@ -1979,6 +2013,11 @@ void HandleMessage(IMMessage@ message) {
         picker_page = 0;
         ui_dirty = true;
     } else if(name == "pick_close") {
+        if(picker == "presets" && confirm_op != "") {
+            confirm_op = "";
+            ui_dirty = true;
+            return;
+        }
         if(picker == "people") Online_CampAction("locals", 0, "cancel");
         preset_name.Deactivate();
         picker = "";

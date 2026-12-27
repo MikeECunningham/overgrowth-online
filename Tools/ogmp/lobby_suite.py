@@ -970,6 +970,7 @@ def lobby_rules(ctx):
     for count in (2, 3, 4, 0):
         cycle("teams", count)
         assert not _snap(host)["card"]["ladder"]
+    message("presets")
     message("preset_load 3")
     assert _wait(lambda: _snap(host)["card"]["ladder"], 5)
     message("pick_open")
@@ -1027,16 +1028,19 @@ def lobby_rules(ctx):
     assert _wait(lambda: _snap(host)["card"]["mode"] == "story", 5)
     panels("story")
     assert not _snap(host)["card"]["continue"]
+    message("presets")
     message("preset_load 0")  # Story night has Fill off
     assert _wait(lambda: _snap(host)["card"]["bots"] == 0, 5)
     pick(ARENA_CARD["campaign"], 0)
     assert _wait(lambda: _snap(host)["card"]["mode"] == "arena", 5)
     fresh = _snap(host)["card"]
     assert fresh["bots"] == 2 and fresh["teams"] == 0 and not fresh["random"], fresh
+    message("presets")
     message("preset_load 1")
     assert _wait(lambda: _snap(host)["card"]["bots"] == 6 and _snap(host)["card"]["random"], 5)
     _panel(ctx, host, "rules", "brawl")
     check("brawl", "First to 3", "From the map", ["1 player + 5 bots"], ("skill",))
+    message("presets")
     message("preset_load 2")
     assert _wait(lambda: _snap(host)["card"]["mode"] == "build", 5)
     cycle("chosen", True)
@@ -2009,3 +2013,89 @@ def menu_drag(ctx):
     ctx.shot(ui, "controls")
     assert "Caught an exception" not in ui.log()
     return {"passed": True, "metrics": {"last_row": last}, "notes": []}
+
+
+def lobby_variants(ctx):
+    """Edit a map twice, choose the first build, and play it on a guest without a copy."""
+    from pathlib import Path
+    host = _camp(ctx, dict(ARENA_CARD, bots=2, skill=3, limit=5), 1024)
+
+    def message(name):
+        _exec(host, f'HandleMessage(IMMessage("{name}"));')
+
+    def say(expr):
+        return _level_say(host, expr, "level_specific")
+
+    def save(name):
+        _exec(host, f'preset_name.input_text = "{name}"; HandleMessage(IMMessage("preset_save"));')
+
+    original = ARENA_CARD["level"]
+    rules = Path(host.writedir) / "Data/OvergrowthOnline/lobby_rules/arena/Duels.json"
+    message("presets")
+    message("rule_sets")
+    ctx.shot(host, "rules_empty")
+    save("Duels")
+    saved = json.loads(rules.read_text())
+    assert saved["skill"] == 3 and saved["limit"] == 5 and "level" not in saved, saved
+    _card(host, dict(ARENA_CARD, bots=4, skill=1, limit=3))
+    message("rule_sets")
+    save("Duels")
+    assert say("confirm_op") == "replace" and json.loads(rules.read_text()) == saved
+    message("pick_close")
+    assert say("picker") == "presets" and json.loads(rules.read_text()) == saved
+    message("preset_delete 0")
+    ctx.shot(host, "confirm_delete")
+    message("preset_cancel")
+    assert rules.exists()
+    message("pick_close")
+
+    message("map_builds")
+    assert say("map_original") == original
+    message("edit_build")
+    assert _snap(host)["card"]["mode"] == "build"
+    _launch(host)
+    assert _wait(lambda: host.bridge.call("build")["editor_open"], 30)
+    for title in ("First", "Second"):
+        path = Path(host.writedir) / f"Data/Levels/{title}.xml"
+        assert host.bridge.call("build", save_to=str(path))["save_to_ok"]
+        assert f"<VariantOf>{original}</VariantOf>" in path.read_text(errors="replace")[:8192]
+    assert host.bridge.call("build", editor=False)["editor_ok"]
+    _lobby(host, op="back")
+    assert _wait(lambda: _lobby(host)["in_camp"] and "camp_lake" in _level(host).lower(), 90)
+    host.bridge.wait(lambda: host.bridge.call("start_session")["started"], 60, what="return to camp")
+    if _snap(host)["state"] == "results":
+        _request(host, "gather", "")
+    assert _wait(lambda: _snap(host)["state"] == "camp", 20)
+
+    _card(host, dict(ARENA_CARD, bots=4, skill=1, limit=3))
+    message("map_builds")
+    ctx.shot(host, "builds")
+    assert say("map_builds.length()") == "3"
+    message("use_build 1")
+    selected = _snap(host)["card"]
+    assert selected["level"] == "Data/Levels/First.xml" and selected["variant_of"] == original, selected
+    message("rule_sets")
+    message("preset_load 0")
+    card = _snap(host)["card"]
+    assert card["level"] == selected["level"] and card["variant_name"] == "First", card
+    assert card["skill"] == 3 and card["limit"] == 5 and card["bots"] == 2, card
+    message("rule_sets")
+    message("preset_delete 0")
+    message("preset_confirm")
+    assert not rules.exists()
+    message("presets")
+    save("Custom")
+    message("map_builds")
+    message("use_build 0")
+    assert _snap(host)["card"]["level"] == original and not _snap(host)["card"]["variant_of"]
+    message("presets")
+    message("preset_load 3")
+    assert _snap(host)["card"] == card
+    ctx.shot(host, "selected")
+    guest = ctx.instance("client1", width=800, height=450)
+    join(ctx, host, guest)
+    assert _wait(lambda: _snap(guest)["card"] == card and len(_snap(host)["roster"]) == 2, 20)
+    _launch(host, guest)
+    assert "_online/first.xml" in _level(guest).lower(), _level(guest)
+    assert _wait(lambda: all("online_arena.as" in i.log() for i in (host, guest)), 20)
+    return {"passed": True, "metrics": {"builds": 3, "guest": _level(guest)}, "notes": []}
