@@ -643,10 +643,18 @@ void Textures::ReloadInternal() {
             continue;
         }
 
+        // Terrain and decal arrays are allocated before any image is
+        // registered. A focus change can request a reload in that window.
+        // A single slice is still an array and must keep its target.
+        const bool array = texture.tex_target == GL_TEXTURE_2D_ARRAY;
+        if (array && texture.num_slices == 0) {
+            LOG_ASSERT(texture.sub_textures.empty());
+            continue;
+        }
         LOG_ASSERT(!texture.sub_textures.empty());
         char abs_path[kPathSize];
 
-        if (texture.sub_textures.size() == 1) {
+        if (!array && texture.sub_textures.size() == 1) {
             // ordinary texture
             LOG_ASSERT(texture.num_slices == 1);
 
@@ -667,7 +675,7 @@ void Textures::ReloadInternal() {
             loadTexture(name, i, flags | PX_NOCONVERT);
         } else {
             // array texture
-            LOG_ASSERT(texture.num_slices > 1);
+            LOG_ASSERT(array && texture.num_slices == texture.sub_textures.size());
 
             LogSystem::LogData(LogSystem::debug, "tex", __FILE__, __LINE__) << "Checking if array texture " << i << " (with " << texture.sub_textures.size() << " slices) needs reload..." << std::endl;
 
