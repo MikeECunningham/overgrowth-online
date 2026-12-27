@@ -4,6 +4,8 @@
 
 Xbox and PlayStation controllers work in the game and in all menus. The game shows the icons of the controller you use, and changes to keys when you go back to the keyboard. The settings are in **Settings > Gamepad**.
 
+For split-screen play, see [adding another player in camp](Playing-Online.md#bring-another-player-on-this-computer).
+
 ## Buttons
 
 | Action | Classic (default) | Modern |

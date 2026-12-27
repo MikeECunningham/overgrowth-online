@@ -15,6 +15,14 @@ The host controls the session from the Build session panel in the editor (top ri
 
 In any other online session, the host can turn building on with "Building in this session".
 
+## Map builds
+
+To keep a map intact, choose it in camp, then **Builds → Edit in Build**. Start the expedition, make the changes and use **Save As** with a new name in the write folder under `Data/Levels/`. Back in camp, select the original in Story or Arena and open **Builds** to play a saved version. Saving another copy of a build keeps it with the original.
+
+Each save is an ordinary level XML file. It still needs the game's assets and any mods used to make it. The host sends the saved level to guests using the camp's level transfer. Temporary guest downloads, generated maps and autosaves stay out of the builds list.
+
+A mod can list a build as a level and include a `<VariantOf>Data/Levels/arenas/waterfall_arena.xml</VariantOf>` element just after `<Type>` in the level header. Use the original map's actual path, including its capitalization. Files without this field remain independent maps.
+
 ## What you can do
 
 - **Edit with every editor tool:** place, move, rotate and scale objects, copy and paste, delete, group and ungroup, use prefabs, change object properties, colours, script parameters and connections, decals, lights and hotspots, including modded objects. Anything an object saves in its parameters goes to everyone.
