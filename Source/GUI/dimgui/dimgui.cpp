@@ -2298,7 +2298,9 @@ void DrawImGui(Graphics* graphics, SceneGraph* scenegraph, GUI* gui, AssetManage
 
     ImGui::GetIO().FontGlobalScale = imgui_scale;
     ImGui_ImplSdlGL3_NewFrame(graphics->sdl_window_, Input::Instance()->GetGrabMouse());
-    ImGui::GetIO().MouseDrawCursor = cursor_visible;
+    // Engine::Draw paints the game pointer when the editor has no mouse capture.
+    // Drawing both can show two different positions on the camp board.
+    ImGui::GetIO().MouseDrawCursor = cursor_visible && WantMouseImGui() && !Input::Instance()->UsingController();
 
     if (engine->check_save_level_changes_dialog_is_showing) {
         bool dialog_finished = false;
