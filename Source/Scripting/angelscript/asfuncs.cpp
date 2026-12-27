@@ -75,6 +75,7 @@
 #include <Internal/varstring.h>
 
 #include <Online/online.h>
+#include <XML/map_variants.h>
 #include <Online/clock_sync.h>
 #include <Online/online_utility.h>
 #include <Online/online_datastructures.h>
@@ -6075,16 +6076,24 @@ static void AS_Online_BuildOnLoad() {
     Online::Instance()->BuildOnLoad();
 }
 
-static CScriptArray* AS_Online_SavedLevels() {
+static CScriptArray* AS_LevelList(const std::vector<std::string>& files) {
     asIScriptContext* ctx = asGetActiveContext();
     asIScriptEngine* engine = ctx->GetEngine();
     asITypeInfo* arrayType = engine->GetTypeInfoById(engine->GetTypeIdByDecl("array<string>"));
     CScriptArray* array = CScriptArray::Create(arrayType);
-    for (const std::string& level : Online::SavedLevels()) {
+    for (const std::string& level : files) {
         std::string copy = level;
         array->InsertLast(&copy);
     }
     return array;
+}
+
+static CScriptArray* AS_Online_SavedLevels() {
+    return AS_LevelList(Online::SavedLevels());
+}
+
+static CScriptArray* AS_Online_MapVariants(const std::string& name) {
+    return AS_LevelList(MapVariants::Builds(name));
 }
 
 // Overgrowth Online (host): a player's character up at `pos`, facing `facing`, on its machine
@@ -6479,6 +6488,8 @@ void AttachOnline(ASContext* context) {
     context->RegisterGlobalFunction("void Online_Host()", asFUNCTION(AS_Online_Host), asCALL_CDECL);
     context->RegisterGlobalFunction("void Online_BuildOnLoad()", asFUNCTION(AS_Online_BuildOnLoad), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_BuildMode()", asFUNCTION(AS_Online_BuildMode), asCALL_CDECL);
+    context->RegisterGlobalFunction("array<string>@ Online_MapVariants(const string &in)", asFUNCTION(AS_Online_MapVariants), asCALL_CDECL);
+    context->RegisterGlobalFunction("string Online_MapOriginal(const string &in)", asFUNCTION(MapVariants::Original), asCALL_CDECL);
     context->RegisterGlobalFunction("array<string>@ Online_SavedLevels()", asFUNCTION(AS_Online_SavedLevels), asCALL_CDECL);
     context->RegisterGlobalFunction("vec3 Online_SafeSpotNear(const vec3 &in base, const vec3 &in facing, int index)", asFUNCTION(AS_Online_SafeSpotNear), asCALL_CDECL);
     context->RegisterGlobalFunction("bool Online_FindSafeSpot(const vec3 &in base, const vec3 &in facing, int index, vec3 &out spot)", asFUNCTION(AS_Online_FindSafeSpot), asCALL_CDECL);

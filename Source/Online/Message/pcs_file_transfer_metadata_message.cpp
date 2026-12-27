@@ -23,6 +23,7 @@
 #include "pcs_file_transfer_metadata_message.h"
 
 #include <Online/online.h>
+#include <XML/map_variants.h>
 #include <Online/online_utility.h>
 #include <Online/Message/pcs_loading_completed_message.h>
 
@@ -114,7 +115,9 @@ void Online::LoadHostLevel(const std::string& map_name, const std::string& campa
     if (load.empty()) {
         load = map_name;
     }
-    if (ModLoading::Instance().WhichCampaignLevelBelongsTo(map_name) != "") {
+    // The transferred file is under _online on this machine. Resolve its
+    // family locally and require an installed campaign with that identity.
+    if (!campaign_id.empty() && MapVariants::Campaign(load) == campaign_id) {
         online->online_session->free_avatars.clear();
 
         Engine::Instance()->ScriptableUICallback("set_campaign " + campaign_id);

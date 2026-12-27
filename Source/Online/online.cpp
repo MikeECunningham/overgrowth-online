@@ -63,6 +63,7 @@
 #include <Internal/filesystem.h>
 #include <Compat/fileio.h>
 #include <XML/level_loader.h>
+#include <XML/map_variants.h>
 #include <fstream>
 #include <iterator>
 #include <cctype>
@@ -218,7 +219,7 @@ static bool Finite3(const vec3& v) {
 }
 
 void Online::ChangeLevel(const string& id) {
-    campaign_id = ModLoading::Instance().WhichCampaignLevelBelongsTo(id);
+    campaign_id = MapVariants::Campaign(id);
     host_started_level = false;
     level_name = id;
     if (lobby.IsHost()) {
@@ -584,9 +585,9 @@ bool Online::CheckLoadedMapAndCampaignState(const string& campagin, const string
     }
 
     string current_campaign = loaded_campagin->GetCampaignID();
-    string campaignId = engine->GetCurrentCampaign()->GetCampaignID();
     string current_level = graph->level_path_.GetOriginalPathStr();
-    return (current_campaign == campagin) && (level_name == current_level);
+    const auto received = ReceivedLevel(level_name);
+    return current_campaign == campagin && (received.empty() ? level_name : received) == current_level;
 }
 
 void Online::SetLevelLoaded() {
@@ -607,7 +608,7 @@ void Online::SetLevelLoaded() {
         if (avatar >= 0 && online_session->player_states[self].object_id < 0) PossessAvatar(self, avatar);
         RestoreParty(self);
 
-        campaign_id = ModLoading::Instance().WhichCampaignLevelBelongsTo(level_name);
+        campaign_id = MapVariants::Campaign(level_name);
         // (the empty level, Data/Levels/nothing.xml, loads as a new level: no path of its own)
         LOG_ASSERT(!Engine::Instance()->GetSceneGraph()->level_path_.isValid() || level_name == Engine::Instance()->GetSceneGraph()->level_path_.GetOriginalPathStr());
     }
@@ -2059,7 +2060,7 @@ void Online::NoteHostSaved(SceneGraph* sg) {
     // somewhere new, that's the level's name from now on
     if (sg != nullptr && sg->level_path_.isValid() && sg->level_path_.GetOriginalPathStr() != level_name) {
         level_name = sg->level_path_.GetOriginalPathStr();
-        campaign_id = ModLoading::Instance().WhichCampaignLevelBelongsTo(level_name);
+        campaign_id = MapVariants::Campaign(level_name);
         LOGI << "Overgrowth Online editing: joiners now load " << level_name << std::endl;
     }
     lobby.Saved(level_name);

@@ -115,6 +115,8 @@ class SceneGraph {
     unsigned infreq_update_index;
 
     Path level_path_;
+    // Independent of level_path_ so Save As and build autosaves keep their root.
+    std::string level_base_;
     bool level_has_been_previously_saved_;
     std::string level_name_;
     std::string level_visible_name_;

@@ -62,6 +62,7 @@
 #include <Graphics/halfedge.h>
 
 #include <XML/level_loader.h>
+#include <XML/map_variants.h>
 #include <XML/Parsers/manifestparser.h>
 
 #include <Objects/cameraobject.h>
@@ -6570,8 +6571,10 @@ void Engine::ScriptableUICallback(const std::string& level) {
                 std::string campaign_id = sc->GetCampaignID();
                 ModInstance::Campaign campaign = ModLoading::Instance().GetCampaign(campaign_id);
 
+                const auto root = MapVariants::Family(level_path);
                 for (auto& level : campaign.levels) {
-                    if (level.path == long_path || level.path == short_path) {
+                    const auto path = level.path.str();
+                    if (path == long_path || path == short_path || path == root || "Data/Levels/" + path == root) {
                         level_id = level.id;
                     }
                 }

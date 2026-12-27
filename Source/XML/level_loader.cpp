@@ -46,6 +46,7 @@
 
 #include <XML/xml_helper.h>
 #include <XML/level_loader.h>
+#include <XML/map_variants.h>
 
 #include <Graphics/models.h>
 #include <Graphics/camera.h>
@@ -432,6 +433,7 @@ bool LevelLoader::LoadLevel(const Path& level_path, SceneGraph& s) {
 
     LoadTimes::Get().Note("level file");
     s.level_path_ = FindShortestPath2(level_path.GetFullPath());
+    s.level_base_ = MapVariants::Family(s.level_path_);
     s.level_has_been_previously_saved_ = false;
     EnvObject::own_centred_models = IsGeneratedMapPath(s.level_path_.GetOriginalPathStr());
     s.level_name_ = li.level_name_;
@@ -739,6 +741,14 @@ void LevelLoader::SaveLevel(SceneGraph& s, SaveLevelType type) {
     TiXmlElement* version = new TiXmlElement("Type");
     eRoot->LinkEndChild(version);
     version->LinkEndChild(new TiXmlText("saved"));
+
+    // Normal level XML remains self-contained. Older clients ignore this
+    // header and can still load the edited map. Save As never chains parents.
+    if (!s.level_base_.empty() && s.level_base_ != s.level_path_.GetOriginalPathStr()) {
+        auto* parent = new TiXmlElement("VariantOf");
+        parent->LinkEndChild(new TiXmlText(s.level_base_.c_str()));
+        eRoot->LinkEndChild(parent);
+    }
 
     TiXmlElement* name_el = new TiXmlElement("Name");
     eRoot->LinkEndChild(name_el);
