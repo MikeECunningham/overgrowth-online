@@ -22,6 +22,7 @@
 //
 //-----------------------------------------------------------------------------
 #include "riggedobject.h"
+#include "morph_sample.h"
 
 #include <Graphics/pbr_material.h>
 #include <Weather/onbody.h>
@@ -2472,11 +2473,12 @@ void RiggedObject::ApplyBoneMatricesToModel(bool old, int lod_level) {
                 // most of the guest's lower frame rate
                 MorphTargetStateStorage state;
                 const bool streamed = GetOnlineIncomingMorphTargetState(state, m_t.name.c_str());
-                if (streamed && state.disp_weight <= 0.0f) {
-                    m_t.disp_weight = 0.0f;
+                // Older peers can send an uninitialised display weight.
+                if (streamed && !MorphSample::Active(state.disp_weight)) {
+                    m_t.disp_weight = m_t.mod_weight = 0.0f;
                     continue;
                 }
-                m_t.PreDrawCamera(GetTimeBetweenLastTwoAnimUpdates(), GetTimeSinceLastAnimUpdate(), lod_level, char_id);
+                m_t.PreDrawCamera(GetTimeBetweenLastTwoAnimUpdates(), GetTimeSinceLastAnimUpdate(), lod_level, streamed ? &state : nullptr);
                 if (streamed) {
                     m_t.disp_weight = state.disp_weight;
                 }
@@ -2488,11 +2490,14 @@ void RiggedObject::ApplyBoneMatricesToModel(bool old, int lod_level) {
             if (m_t.weight > 0.0f ||
                 (m_t.anim_weight > 0.0f && m_t.script_weight_weight < 1.0f) ||
                 (m_t.script_weight > 0.0f && m_t.script_weight_weight > 0.0f)) {
-                m_t.PreDrawCamera(GetTimeBetweenLastTwoAnimUpdates(), GetTimeSinceLastAnimUpdate(), lod_level, char_id);
+                m_t.PreDrawCamera(GetTimeBetweenLastTwoAnimUpdates(), GetTimeSinceLastAnimUpdate(), lod_level);
                 if (m_t.weight > 0.0f) {
                     active_morph_targets.push_back(&m_t);
+                    continue;
                 }
             }
+            // Send the transition back to neutral even when we skip the blend.
+            m_t.disp_weight = m_t.mod_weight = 0.0f;
         }
 
         // Resolve model handles after PreDrawCamera (which can write the
@@ -3027,6 +3032,10 @@ void MorphTarget::Load(const std::string& base_model_name,
     PROFILER_ZONE_DYNAMIC_STRING(g_profiler_ctx, buf);
 
     name = _name;
+    // A snapshot can precede the first draw, and some expressions never
+    // become active. Both fields are sent even for those targets.
+    disp_weight = 0.0f;
+    mod_weight = 0.0f;
     old_weight = 0.0f;
     weight = 0.0f;
     anim_weight = 0.0f;
@@ -3078,38 +3087,22 @@ void MorphTarget::Load(const std::string& base_model_name,
     CalcVertsModified(base_model_id, 0);
 }
 
-void MorphTarget::PreDrawCamera(int num, int progress, int lod_level, uint32_t char_id) {
+void MorphTarget::PreDrawCamera(int num, int progress, int lod_level, const MorphTargetStateStorage* streamed) {
     if (g_debug_runtime_disable_morph_target_pre_draw_camera) {
         return;
     }
 
-    Online* online = Online::Instance();
-    MovementObject* mov = (MovementObject*)Engine::Instance()->GetSceneGraph()->GetObjectFromID(char_id);
-    RiggedObject* rigged_object = nullptr;
-
-    if (mov != nullptr) {
-        rigged_object = mov->rigged_object();
-    }
-
-    float interp_weight = mix(old_weight, weight, game_timer.GetInterpWeightX(num, progress));
+    // A proxy's animation clock can be stopped or far outside this interval.
+    const float t = num > 0 ? min(1.0f, max(0.0f, game_timer.GetInterpWeightX(num, progress))) : 1.0f;
+    const float interp_weight = mix(old_weight, weight, t);
     if (!morph_targets.empty()) {
         Model& model = Models::Instance()->GetModel(model_id[lod_level]);
-        int num_parts = morph_targets.size();
-        mod_weight = max(0.0f, interp_weight * (float)(num_parts)-1.0f);
-        int start = max(0, min((int)mod_weight, num_parts - 1));
-        int end = max(0, min(start + 1, num_parts - 1));
-        float new_weight = mod_weight - (float)start;
-
-        if (rigged_object != nullptr && rigged_object->network_proxy) {
-            MorphTargetStateStorage state;
-            if (rigged_object != nullptr) {
-                if (rigged_object->GetOnlineIncomingMorphTargetState(state, name.c_str())) {
-                    mod_weight = state.mod_weight;
-                    start = max(0, min((int)mod_weight, num_parts - 1));
-                    end = max(0, min(start + 1, num_parts - 1));
-                }
-            }
-        }
+        const int num_parts = (int)morph_targets.size();
+        const MorphSample sample(num_parts, streamed ? streamed->mod_weight : interp_weight * (float)num_parts - 1.0f);
+        mod_weight = sample.phase;
+        const float new_weight = sample.fraction;
+        const int start = sample.first;
+        const int end = sample.second;
 
         Model& morph_model_start = Models::Instance()->GetModel(morph_targets[start].model_id[lod_level]);
         Model& morph_model_end = Models::Instance()->GetModel(morph_targets[end].model_id[lod_level]);
