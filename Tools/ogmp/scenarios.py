@@ -68,7 +68,15 @@ class Context:
 # Helpers -----------------------------------------------------------------------------------
 
 def wait_loaded(inst, timeout=150):
-    return inst.bridge.wait(lambda: inst.bridge.status()["level_loaded"], timeout, what=f"{inst.name} level load")
+    # The bridge runs on the game thread. First-time shader builds can block
+    # even a status query longer than the default 30-second RPC timeout.
+    deadline = time.monotonic() + timeout
+
+    def loaded():
+        remaining = deadline - time.monotonic()
+        return remaining > 0 and inst.bridge.call("status", timeout=remaining)["level_loaded"]
+
+    return inst.bridge.wait(loaded, timeout, what=f"{inst.name} level load")
 
 
 def controlled(chars):
