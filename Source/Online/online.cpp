@@ -4007,21 +4007,19 @@ bool Online::FindSafeSpot(const vec3& base, const vec3& facing, int index, vec3*
         if (!footing || GroundHazard(g)) {
             continue;
         }
-        // Guests can arrive in the same frame, before the camp seats them
-        // or the arena holds them. Coincident bodies can generate a NaN
-        // before the first script tick, including on joining machines.
-        if (index > 0 && (InCamp() || (sg->level && sg->level->script_params().HasParam("Online Arena")))) {
-            bool occupied = false;
-            for (ObjectID id : PlayerAvatarIDs()) {
-                Object* avatar = sg->GetObjectFromID(id);
-                if (avatar && length_squared(avatar->GetTranslation() - (g + up * above)) < 0.81f) {
-                    occupied = true;
-                    break;
-                }
-            }
-            if (occupied) continue;
+        // Several guests can arrive in a single frame in story chapters too.
+        // Test live positions, as the editor transform stays at the spawn.
+        // Index zero explicitly requests the anchor (e.g. an in-place revive).
+        const vec3 landing = g + up * above;
+        if (index > 0) {
+            const auto& actors = sg->movement_objects_;
+            if (std::any_of(actors.begin(), actors.end(), [&](Object* obj) {
+                    auto* actor = static_cast<MovementObject*>(obj);
+                    const vec3 d = actor->position - landing;
+                    return actor->enabled_ && std::fabs(d.y()) < 1.5f && d.x() * d.x() + d.z() * d.z() < 0.81f;
+                })) continue;
         }
-        *spot = vec3(g.x(), g.y() + above, g.z());
+        *spot = landing;
         return true;
     }
     return false;
