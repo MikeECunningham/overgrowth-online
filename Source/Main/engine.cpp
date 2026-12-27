@@ -3130,10 +3130,9 @@ void Engine::DrawScene(DrawingViewport drawing_viewport, Engine::PostEffectsType
 
     const bool with_clouds = post_effects_type == Engine::kFinal && drawing_viewport == kScreen;
     scenegraph_->sky->clouds_here = with_clouds ? (temporal_one_screen ? 2 : 1) : 0;
-    if (!g_no_decals) {
-        // (Overgrowth Online DLSS: the clusters over the scene's size)
-        scenegraph_->PrepareLightsAndDecals(active_screen_start, active_screen_end, vec2(graphics->scene_dims[0], graphics->scene_dims[1]));
-    }
+    // The cluster buffer also supplies light, weather and water parameters.
+    // Use the scene resolution for DLSS, even when decals are switched off.
+    scenegraph_->PrepareLightsAndDecals(active_screen_start, active_screen_end, vec2(graphics->scene_dims[0], graphics->scene_dims[1]));
 
     // Draw everything
     {
@@ -5537,9 +5536,7 @@ void Engine::Draw() {
 
                         cam->calcFrustumPlanes(m_proj, m_view);
 
-                        if (!g_no_decals) {
-                            scenegraph_->PrepareLightsAndDecals(vec2(0, 0), vec2(1, 1), vec2(eyeRenderTexture[eye]->texSize.w, eyeRenderTexture[eye]->texSize.h));
-                        }
+                        scenegraph_->PrepareLightsAndDecals(vec2(0, 0), vec2(1, 1), vec2(eyeRenderTexture[eye]->texSize.w, eyeRenderTexture[eye]->texSize.h));
                         scenegraph_->DrawDepthMap(m_proj * m_view,
                                                   (const vec4*)ActiveCameras::Get()->frustumPlanes,
                                                   6,

@@ -94,7 +94,8 @@ void Online::ChangeParty(PlayerID leader, unsigned seats) {
         seat.object_id = -1;
         seat.local_index = uint8_t(count);
         seat.leader = leader;
-        seat.playername = states.at(leader).playername + " (" + std::to_string(seats) + ")";
+        // Keep the pad number visible when camp and score panels clip a long name.
+        seat.playername = "P" + std::to_string(seats) + " " + states.at(leader).playername;
         player = PlayerID(id);
         states.emplace(player, seat);
         if (leader != online_session->local_player_id) AssignNewControllerForPlayer(player);

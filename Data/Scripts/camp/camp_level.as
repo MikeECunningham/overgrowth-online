@@ -803,15 +803,20 @@ void SitChar(int id, int seat) {
 }
 
 void SitOwn() {
-    int own = Online_GetPlayerCharacter(Online_GetOwnPlayerID());
-    if(own < 0 || !MovementObjectExists(own)) {
-        return;
+    // Run the pose only on the machine that simulates that character.
+    // Remote poses arrive in the same stream as ordinary movement.
+    int leader = OwnID();
+    dictionary seats = SeatMap();
+    JSONValue lobby = Lobby();
+    JSONValue list = lobby["roster"];
+    for(uint i = 0; i < list.size(); ++i) {
+        int player = list[i]["id"].asInt();
+        if(player != leader && (!lobby["local_players"].asBool() || list[i]["leader"].asInt() != leader)) continue;
+        int seat = -1;
+        if(!seats.get("" + player, seat) || seat < 0) continue;
+        int id = Online_GetPlayerCharacter(player);
+        if(id >= 0 && MovementObjectExists(id)) SitChar(id, seat);
     }
-    int seat = -1;
-    if(!SeatMap().get("" + Online_GetOwnPlayerID(), seat) || seat < 0) {
-        return;
-    }
-    SitChar(own, seat);
 }
 
 // Test (config oo_camp_dummies N): the host seats N stand-ins on the last free seats
