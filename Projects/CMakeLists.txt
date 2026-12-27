@@ -295,6 +295,11 @@ IF(WIN32)
     SET(ZLIB_INCLUDE_DIR "${PROJECT_SOURCE_DIR}/../Libraries/zlib1.2.7/include" CACHE INTERNAL "Precompiled zlib include path")
     SET(ZLIB_LIBRARY "${PROJECT_SOURCE_DIR}/../Libraries/zlib1.2.7/lib/${WINDOWS_LIB_DIR}/zlib.lib" CACHE INTERNAL "Precompiled zlib library path")
 ENDIF()
+# The bundled auto-hinter can let a different system HarfBuzz resize its
+# active FreeType face to 32px during glyph lookup. We use FreeType only.
+if(UNIX AND NOT APPLE)
+    set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "Keep FreeType independent of the system HarfBuzz" FORCE)
+endif()
 ADD_SUBDIRECTORY(../Libraries/freetype-2.12.1 freetype)
 
 IF(BUILD_OVERGROWTH) 
