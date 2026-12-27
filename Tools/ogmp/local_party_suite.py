@@ -45,6 +45,16 @@ def local_party(ctx):
     # someone else's local seats or skip the step-by-step admit check.
     _lobby(client, op="request", kind="seats", value="4")
     _lobby(client, op="request", kind="seats", value="2")
+    def seated(peer):
+        site = _lobby(peer)["snapshot"]["site"]
+        if not site.get("fire"):
+            return False
+        fire = [float(x) for x in site["fire"].split()]
+        positions = [c["pos"] for c in peer.bridge.state()]
+        return (len(positions) == 4 and all(math.dist(p, fire) < 4.5 for p in positions)
+                and all(math.dist(p, q) > 0.4 for i, p in enumerate(positions) for q in positions[:i]))
+
+    assert _wait(lambda: all(seated(p) for p in peers), 45), [p.bridge.state() for p in peers]
     ctx.shot(host, "paired")
     host.bridge.call("exec", target="level_specific", code='HandleMessage(IMMessage("people"));')
     time.sleep(0.6)
