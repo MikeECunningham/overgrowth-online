@@ -10443,7 +10443,23 @@ void HandleCollisionsBetweenTwoCharacters(MovementObject @other) {
         if(distance_squared(this_com, other_com) < distance_threshold * distance_threshold) {
             vec3 dir = other_com - this_com;
             float dist = length(dir);
-            dir /= dist;
+            if(dist > 0.0001f) {
+                dir /= dist;
+            } else {
+                // Freshly placed players can have exactly coincident centers.
+                // Dividing by zero poisoned BOTH characters' position and push
+                // velocity. Prefer their actual horizontal separation; if they
+                // coincide too, choose opposite directions from stable IDs.
+                dir = other.position - this_mo.position;
+                dir.y = 0.0f;
+                if(length_squared(dir) > 0.00000001f) {
+                    dir = normalize(dir);
+                } else {
+                    int mine = Online_ToSharedID(this_mo.GetID());
+                    int theirs = Online_ToSharedID(other.GetID());
+                    dir = vec3(mine < theirs ? 1.0f : -1.0f, 0.0f, 0.0f);
+                }
+            }
             dir *= distance_threshold - dist;
             vec3 other_push = dir * 0.5f / (time_step) * 0.15f;
 
