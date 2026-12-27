@@ -2956,10 +2956,11 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
     const std::vector<DynamicLight>& dynamic_lights = dynamic_light_collection.dynamic_lights;
     const unsigned int num_lights = dynamic_lights.size();
     LOG_ASSERT_LT(num_lights, 65536);
+    const int num_decals = g_no_decals ? 0 : static_cast<int>(decal_objects_.size());
     const bool parallel_lights = jobs && num_lights >= 128;
     static const bool group_clusters = Jobs::EnabledByDefault("OGMP_GROUP_CLUSTERS");
     const bool grouped = Jobs::GroupsEnabled() && group_clusters && jobs &&
-                         (decal_objects_.size() >= 128 || parallel_lights);
+                         (num_decals >= 128 || parallel_lights);
     static std::vector<ClusterRange> projected_lights;
     auto project_lights = [&](int begin, int end) {
         auto& out = grouped ? projected_lights : ranges;
@@ -3017,7 +3018,6 @@ void SceneGraph::PrepareLightsAndDecals(vec2 active_screen_start, vec2 active_sc
         PROFILER_ZONE(g_profiler_ctx, "Cluster decals");
 
         PROFILER_RANGE(gather_timer, "Gather decals", 1);
-        int num_decals = decal_objects_.size();
         LOG_ASSERT_LTEQ(num_decals, (int)kMaxDecals);
 
         if (decal_tbo.size() < num_decals * sizeof(ShaderDecal) / sizeof(float)) {
