@@ -1334,51 +1334,12 @@ void Shaders::createProgram(int which_program) {
     CHECK_GL_ERROR();
 
     program.tex_uniform.resize(PhoenixTextures::_texture_units);
-    program.tex_uniform[0] = glGetUniformLocation(program.gl_program, "tex0");
-    program.tex_uniform[1] = glGetUniformLocation(program.gl_program, "tex1");
-    program.tex_uniform[2] = glGetUniformLocation(program.gl_program, "tex2");
-    program.tex_uniform[3] = glGetUniformLocation(program.gl_program, "tex3");
-    program.tex_uniform[4] = glGetUniformLocation(program.gl_program, "tex4");
-    program.tex_uniform[5] = glGetUniformLocation(program.gl_program, "tex5");
-    program.tex_uniform[6] = glGetUniformLocation(program.gl_program, "tex6");
-    program.tex_uniform[7] = glGetUniformLocation(program.gl_program, "tex7");
-    program.tex_uniform[8] = glGetUniformLocation(program.gl_program, "tex8");
-    program.tex_uniform[9] = glGetUniformLocation(program.gl_program, "tex9");
-    program.tex_uniform[10] = glGetUniformLocation(program.gl_program, "tex10");
-    program.tex_uniform[11] = glGetUniformLocation(program.gl_program, "tex11");
-    program.tex_uniform[12] = glGetUniformLocation(program.gl_program, "tex12");
-    program.tex_uniform[13] = glGetUniformLocation(program.gl_program, "tex13");
-    program.tex_uniform[14] = glGetUniformLocation(program.gl_program, "tex14");
-    program.tex_uniform[15] = glGetUniformLocation(program.gl_program, "tex15");
-    program.tex_uniform[16] = glGetUniformLocation(program.gl_program, "tex16");
-    program.tex_uniform[17] = glGetUniformLocation(program.gl_program, "tex17");
-    program.tex_uniform[18] = glGetUniformLocation(program.gl_program, "tex18");
-    program.tex_uniform[19] = glGetUniformLocation(program.gl_program, "tex19");
-    program.tex_uniform[20] = glGetUniformLocation(program.gl_program, "tex20");
-    program.tex_uniform[21] = glGetUniformLocation(program.gl_program, "tex21");
-    program.tex_uniform[22] = glGetUniformLocation(program.gl_program, "tex22");
-    program.tex_uniform[23] = glGetUniformLocation(program.gl_program, "tex23");
-    program.tex_uniform[24] = glGetUniformLocation(program.gl_program, "tex24");
-    program.tex_uniform[25] = glGetUniformLocation(program.gl_program, "tex25");
-    program.tex_uniform[26] = glGetUniformLocation(program.gl_program, "tex26");
-    program.tex_uniform[27] = glGetUniformLocation(program.gl_program, "tex27");
-    program.tex_uniform[28] = glGetUniformLocation(program.gl_program, "tex28");
-    program.tex_uniform[29] = glGetUniformLocation(program.gl_program, "tex29");
-    program.tex_uniform[30] = glGetUniformLocation(program.gl_program, "tex30");
-    program.tex_uniform[31] = glGetUniformLocation(program.gl_program, "tex31");
-    program.tex_uniform[32] = glGetUniformLocation(program.gl_program, "tex32");
-    program.tex_uniform[33] = glGetUniformLocation(program.gl_program, "tex33");
-    program.tex_uniform[34] = glGetUniformLocation(program.gl_program, "tex34");
-    program.tex_uniform[35] = glGetUniformLocation(program.gl_program, "tex35");
-    program.tex_uniform[36] = glGetUniformLocation(program.gl_program, "tex36");
-    program.tex_uniform[37] = glGetUniformLocation(program.gl_program, "tex37");
-    program.tex_uniform[38] = glGetUniformLocation(program.gl_program, "tex38");
-    program.tex_uniform[39] = glGetUniformLocation(program.gl_program, "tex39");
-    program.tex_uniform[40] = glGetUniformLocation(program.gl_program, "tex40");
-    program.tex_uniform[41] = glGetUniformLocation(program.gl_program, "tex41");
-    program.tex_uniform[42] = glGetUniformLocation(program.gl_program, "tex42");
-    program.tex_uniform[43] = glGetUniformLocation(program.gl_program, "tex43");
-    program.tex_uniform[44] = glGetUniformLocation(program.gl_program, "tex44");
+    // Query every unit, including the rock textures. An unqueried location
+    // defaults to zero, which can be a matrix or another unrelated uniform.
+    for (size_t i = 0; i < program.tex_uniform.size(); ++i) {
+        const std::string name = "tex" + std::to_string(i);
+        program.tex_uniform[i] = glGetUniformLocation(program.gl_program, name.c_str());
+    }
     // Overgrowth Online (GL 4.6 stage 2.1): sampler "texN" reads texture unit N,
     // set once here (Textures::bindTexture set it on every bind before)
     program.sampler_units.clear();
@@ -1394,15 +1355,6 @@ void Shaders::createProgram(int which_program) {
     program.uniform_offset_cache.clear();
 
     program.commonShaderUniforms.resize(MAX_COMMON_UNIFORMS);
-
-    for (unsigned i = 0; i < PhoenixTextures::_texture_units; ++i) {
-        if (program.tex_uniform[i] > 1000) {
-            std::ostringstream oss;
-            oss << "Program \"" << program.name << "\" tex uniform " << i << " is set to " << program.tex_uniform[i] << " which is outside"
-                << " the normal range";
-            LOGE << oss.str().c_str() << std::endl;
-        }
-    }
 
     // Overgrowth Online (stage 5.0): every uniform block gets its binding point here,
     // by name (draws only bind the data: Graphics::BindUniformRing/BindUniformData)
