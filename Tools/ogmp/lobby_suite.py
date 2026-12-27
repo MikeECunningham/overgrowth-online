@@ -1950,3 +1950,62 @@ def gameplay_native(ctx):
     errors = {i.name: _menu_errors(i)[:3] for i in (host, guest) if _menu_errors(i)}
     assert not errors, errors
     return {"passed": True, "metrics": {"enemies": everyone}, "notes": []}
+
+
+def menu_drag(ctx):
+    """A pad followed by a click at rest, then dragging outside both tracks."""
+    ui = ctx.instance("solo", width=1024, height=576)
+    call = ui.bridge.call
+    call("menu", script="main_menu_settings.as")
+    time.sleep(1.2)
+    call("exec", target="menu", code='SwitchSettingsScreen("Controls");')
+    time.sleep(0.5)
+    # Read the visible geometry, including the menu's current UI scale.
+    call("exec", target="menu", code="""
+        for(uint i = 0; i < gui_elements.size(); ++i) {
+            if(cast<Slider@>(gui_elements[i]) is null && cast<ScrollBar@>(gui_elements[i]) is null) continue;
+            IMContainer@ p = gui_elements[i].parent;
+            Log(warning, "Drag track " + p.getScreenPosition().x + " " + p.getScreenPosition().y
+                + " " + p.getSizeX() * screenMetrics.GUItoScreenXScale
+                + " " + p.getSizeY() * screenMetrics.GUItoScreenYScale);
+        }""")
+    assert _wait(lambda: ui.log().count("Drag track ") >= 2, 10)
+    tracks = [list(map(float, row.split("Drag track ")[1].split()))
+              for row in ui.log().splitlines() if "Drag track " in row]
+
+    def mouse(x, y, **kwargs):
+        call("mouse", pos=[round(x), round(y)], **kwargs)
+
+    def say(expr):
+        return _level_say(ui, expr, target="menu")
+
+    def sensitivity():
+        return float(say('GetConfigValueFloat("mouse_sensitivity")'))
+
+    x, y, width, height = tracks[0]
+    cx, cy = x + width / 2, y + height / 2
+    call("pad", plug=True)
+    mouse(cx, cy)
+    call("pad", button=12, frames=3)
+    assert say("controller_active") == "true"
+    mouse(cx, cy, down=1)
+    assert say("controller_active") == "false" and int(say("active_slider")) >= 0
+    initial = sensitivity()
+    mouse(x + width + 30, cy - 35)
+    assert abs(sensitivity() - 2.5) < 0.001
+    mouse(x - 25, cy + 100)
+    assert abs(sensitivity() - 0.01) < 0.001
+    mouse(cx, cy, up=1)
+    mouse(x + width, cy)
+    assert int(say("active_slider")) == -1 and abs(initial - sensitivity()) < 0.005
+
+    x, y, width, height = tracks[-1]
+    mouse(x + width / 2, y + 5, down=1)
+    mouse(x - 50, y + height + 15)
+    last = int(say("show_keybinds_offset"))
+    assert last > 0 and last == int(say("(int(keyboard_keybinds.size()) - kMaxShownKeybinds)"))
+    mouse(x - 50, y - 10, up=1)
+    assert int(say("show_keybinds_offset")) == 0
+    ctx.shot(ui, "controls")
+    assert "Caught an exception" not in ui.log()
+    return {"passed": True, "metrics": {"last_row": last}, "notes": []}
