@@ -317,7 +317,9 @@ void Flares::OcclusionQuery(int which) {
 }
 
 void Flares::Draw(Flares::FlareType flare_type) {
-    if (g_debug_runtime_disable_flares_draw) {
+    // A probe captures the scene before camera effects. Its preview camera
+    // also has a negative ID and cannot own a per-view occlusion query.
+    if (g_debug_runtime_disable_flares_draw || ActiveCameras::GetID() < 0) {
         return;
     }
 
