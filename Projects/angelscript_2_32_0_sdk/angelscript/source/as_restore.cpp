@@ -37,6 +37,9 @@
 
 #include "as_config.h"
 #include "as_restore.h"
+// Modified for Overdone. Cache decoded, unrelocated instructions for repeated
+// character modules. Loader state remains private to each module.
+#include "../include/as_instruction_stream.h"
 #include "as_bytecode.h"
 #include "as_scriptobject.h"
 #include "as_texts.h"
@@ -675,6 +678,17 @@ void asCReader::ReadUsedStringConstants()
 	}
 }
 
+// Restrict the signature search to names in the same bucket. The table
+// belongs to this load, never to the shared bytecode or another VM.
+static asUINT FunctionNameBucket(const asCString &name, asUINT count)
+{
+	asUINT hash = 2166136261u;
+	const char *bytes = name.AddressOf();
+	for( size_t i = 0; i < name.GetLength(); ++i )
+		hash = (hash ^ asBYTE(bytes[i])) * 16777619u;
+	return hash % count;
+}
+
 void asCReader::ReadUsedFunctions()
 {
 	TimeIt("asCReader::ReadUsedFunctions");
@@ -690,6 +704,7 @@ void asCReader::ReadUsedFunctions()
 	}
 	memset(usedFunctions.AddressOf(), 0, sizeof(asCScriptFunction *)*count);
 
+	asCArray<asUINT> heads, next;
 	for( asUINT n = 0; n < usedFunctions.GetLength(); n++ )
 	{
 		char c;
@@ -753,10 +768,30 @@ void asCReader::ReadUsedFunctions()
 				}
 				else
 				{
-					// TODO: optimize: Global functions should be searched for in module->globalFunctions
-					// TODO: optimize: funcdefs should be searched for in module->funcDefs
-					// TODO: optimize: object methods should be searched for directly in the object type
-					for( asUINT i = 0; i < module->scriptFunctions.GetLength(); i++ )
+					const asUINT size = module->scriptFunctions.GetLength();
+					if( heads.GetLength() != size )
+					{
+						if( !heads.SetLength(size) || !next.SetLength(size) )
+						{
+							error = true;
+							func.funcType = asFUNC_DUMMY;
+							return;
+						}
+						for( asUINT i = 0; i < size; ++i )
+							heads[i] = size;
+						// Prepend in reverse so overloads and collisions are
+						// always tried in original module declaration order.
+						for( asUINT i = size; i-- > 0; )
+						{
+							asCScriptFunction *candidate = module->scriptFunctions[i];
+							if( !candidate ) continue;
+							asUINT key = FunctionNameBucket(candidate->name, size);
+							next[i] = heads[key];
+							heads[key] = i;
+						}
+					}
+					asUINT first = size ? heads[FunctionNameBucket(func.name, size)] : size;
+					for( asUINT i = first; i < size; i = next[i] )
 					{
 						asCScriptFunction *f = module->scriptFunctions[i];
 						if( func.objectType != f->objectType ||
@@ -2237,6 +2272,28 @@ void asCReader::ReadByteCode(asCScriptFunction *func)
 {
 	asASSERT( func->scriptData );
 
+	// Only in-process images implement this optional interface. Ordinary
+	// files, cross-machine bytecode and plugins retain the original format.
+#if defined(__GXX_RTTI) || defined(_CPPRTTI)
+	asIInstructionStream *image = dynamic_cast<asIInstructionStream*>(stream);
+#else
+	asIInstructionStream *image = 0;
+#endif
+	const asUINT start = bytesRead;
+	const asDWORD *words = 0;
+	asUINT length = 0, consumed = 0;
+	if( image && image->RestoreInstructions(words, length, consumed) )
+	{
+		if( !func->scriptData->byteCode.SetLengthNoConstruct(length) )
+		{
+			error = true;
+			return;
+		}
+		if( length ) memcpy(func->scriptData->byteCode.AddressOf(), words, sizeof(asDWORD)*length);
+		bytesRead += consumed;
+		return;
+	}
+
 	// Read number of instructions
 	asUINT total, numInstructions;
 	total = numInstructions = ReadEncodedUInt();
@@ -2253,10 +2310,17 @@ void asCReader::ReadByteCode(asCScriptFunction *func)
 		// Allocate the space for the instruction
 		asUINT len = asBCTypeSize[asBCInfo[b].type];
 		asUINT newSize = asUINT(func->scriptData->byteCode.GetLength()) + len;
+		if( error || !len || newSize < len )
+		{
+			error = true;
+			return;
+		}
 		if( func->scriptData->byteCode.GetCapacity() < newSize )
 		{
 			// Determine the average size of the loaded instructions and re-estimate the final size
-			asUINT size = asUINT(float(newSize) / (total - numInstructions) * total) + 1;
+			// The first instruction may already occupy more than one word.
+			asQWORD estimate = asQWORD(newSize)*total / (total - numInstructions + 1) + 1;
+			asUINT size = estimate > 0xffffffffu ? newSize : asUINT(estimate);
 			func->scriptData->byteCode.AllocateNoConstruct(size, true);
 		}
 		if( !func->scriptData->byteCode.SetLengthNoConstruct(newSize) )
@@ -2267,6 +2331,7 @@ void asCReader::ReadByteCode(asCScriptFunction *func)
 		}
 
 		asDWORD *bc = func->scriptData->byteCode.AddressOf() + pos;
+		memset(bc, 0, len * sizeof(asDWORD)); // initialize unused operand bytes
 		pos += len;
 
 		switch( asBCInfo[b].type )
@@ -2475,6 +2540,7 @@ void asCReader::ReadByteCode(asCScriptFunction *func)
 
 	// Correct the final size in case we over-estimated it
 	func->scriptData->byteCode.SetLengthNoConstruct(pos);
+	if( image && !error ) image->SaveInstructions(func->scriptData->byteCode.AddressOf(), pos, bytesRead - start);
 }
 
 void asCReader::ReadUsedTypeIds()
@@ -2572,9 +2638,8 @@ void asCReader::ReadUsedObjectProps()
 	}
 }
 
-short asCReader::FindObjectPropOffset(asWORD index)
+short asCReader::FindObjectPropOffset(asWORD index, asCObjectProperty *&lastCompositeProp)
 {
-	static asCObjectProperty *lastCompositeProp = 0;
 	if (lastCompositeProp)
 	{
 		if (index != 0)
@@ -2615,30 +2680,35 @@ asCScriptFunction *asCReader::FindFunction(int idx)
 
 void asCReader::TranslateFunction(asCScriptFunction *func)
 {
+	// Overdone: keep the composite offset pair local to this function.
+	asCObjectProperty *lastCompositeProp = 0;
 	// Skip this if the function is part of an pre-existing shared object
 	if( dontTranslate.MoveTo(0, func) ) return;
 
 	asASSERT( func->scriptData );
 
-	// Pre-compute the size of each instruction in order to translate jump offsets
+	// Overdone: jumps and line numbers use the same instruction-to-word
+	// index. Also remember GETs for the pass that depends on linked calls.
 	asUINT n;
 	asDWORD *bc = func->scriptData->byteCode.AddressOf();
 	asUINT bcLength = (asUINT)func->scriptData->byteCode.GetLength();
-	asCArray<asUINT> bcSizes(bcLength);
-	asCArray<asUINT> instructionNbrToPos(bcLength);
+	asCArray<asUINT> gets;
+	asCArray<asUINT> instructionNbrToPos(bcLength + 1);
 	for( n = 0; n < bcLength; )
 	{
 		int c = *(asBYTE*)&bc[n];
 		asUINT size = asBCTypeSize[asBCInfo[c].type];
-		if( size == 0 )
+		if( size == 0 || size > bcLength - n )
 		{
 			Error(TXT_INVALID_BYTECODE_d);
 			return;
 		}
-		bcSizes.PushLast(size);
+		if( c == asBC_GETREF || c == asBC_GETOBJ || c == asBC_GETOBJREF || c == asBC_ChkNullS )
+			gets.PushLast(n);
 		instructionNbrToPos.PushLast(n);
 		n += size;
 	}
+	instructionNbrToPos.PushLast(bcLength);
 
 	asUINT bcNum = 0;
 	for( n = 0; n < bcLength; bcNum++ )
@@ -2667,7 +2737,7 @@ void asCReader::TranslateFunction(asCScriptFunction *func)
 			*tid = FindTypeId(*tid);
 
 			// Translate the prop index into the property offset
-			*(((short*)&bc[n])+1) = FindObjectPropOffset(*(((short*)&bc[n])+1));
+			*(((short*)&bc[n])+1) = FindObjectPropOffset(*(((short*)&bc[n])+1), lastCompositeProp);
 		}
 		else if( c == asBC_LoadRObjR ||
 			     c == asBC_LoadVObjR )
@@ -2686,7 +2756,7 @@ void asCReader::TranslateFunction(asCScriptFunction *func)
 			else
 			{
 				// Translate the prop index into the property offset
-				*(((short*)&bc[n])+2) = FindObjectPropOffset(*(((short*)&bc[n])+2));
+				*(((short*)&bc[n])+2) = FindObjectPropOffset(*(((short*)&bc[n])+2), lastCompositeProp);
 			}
 		}
 		else if( c == asBC_COPY )
@@ -2836,22 +2906,14 @@ void asCReader::TranslateFunction(asCScriptFunction *func)
 				 c == asBC_JP     ||
 				 c == asBC_JNP    ) // The JMPP instruction doesn't need modification
 		{
-			// Get the offset
-			int offset = int(bc[n+1]);
-
-			// Count the instruction sizes to the destination instruction
-			int size = 0;
-			if( offset >= 0 )
-				// If moving ahead, then start from next instruction
-				for( asUINT num = bcNum+1; offset-- > 0; num++ )
-					size += bcSizes[num];
-			else
-				// If moving backwards, then start at current instruction
-				for( asUINT num = bcNum; offset++ < 0; num-- )
-					size -= bcSizes[num];
-
-			// The size is dword offset
-			bc[n+1] = size;
+			// Offsets are relative to the next instruction in either direction.
+			const asINT64 dest = asINT64(bcNum) + 1 + int(bc[n+1]);
+			if( dest < 0 || dest >= asINT64(instructionNbrToPos.GetLength()) )
+			{
+				Error(TXT_INVALID_BYTECODE_d);
+				return;
+			}
+			bc[n+1] = instructionNbrToPos[asUINT(dest)] - instructionNbrToPos[bcNum+1];
 		}
 		else if( c == asBC_AllocMem )
 		{
@@ -2978,27 +3040,12 @@ void asCReader::TranslateFunction(asCScriptFunction *func)
 	for( n = 0; n < func->scriptData->objVariablePos.GetLength(); n++ )
 		func->scriptData->objVariablePos[n] = AdjustStackPosition(func->scriptData->objVariablePos[n]);
 
-	// Adjust the get offsets. This must be done in the second iteration because
-	// it relies on the function ids and variable position already being correct in the
-	// bytecodes that come after the GET instructions.
-	// TODO: optimize: Instead of doing a full extra loop. We can push the GET instructions
-	//                 on a stack, and then when a call instruction is found update all of them.
-	//                 This will also make the AdjustGetOffset() function quicker as it can
-	//                 receive the called function directly instead of having to search for it.
+	// The calls and variables following each GET are now resolved for this VM.
 	bc = func->scriptData->byteCode.AddressOf();
-	for( n = 0; n < bcLength; )
+	for( asUINT i = 0; i < gets.GetLength(); ++i )
 	{
-		int c = *(asBYTE*)&bc[n];
-
-		if( c == asBC_GETREF ||
-		    c == asBC_GETOBJ ||
-		    c == asBC_GETOBJREF ||
-		    c == asBC_ChkNullS )
-		{
-			asBC_WORDARG0(&bc[n]) = (asWORD)AdjustGetOffset(asBC_WORDARG0(&bc[n]), func, n);
-		}
-
-		n += asBCTypeSize[asBCInfo[c].type];
+		n = gets[i];
+		asBC_WORDARG0(&bc[n]) = (asWORD)AdjustGetOffset(asBC_WORDARG0(&bc[n]), func, n);
 	}
 
 	for( n = 0; n < func->scriptData->objVariableInfo.GetLength(); n++ )
@@ -3212,7 +3259,12 @@ void asCReader::CalculateStackNeeded(asCScriptFunction *func)
 
 	// Clear the known stack size for each bytecode
 	asCArray<int> stackSize;
-	stackSize.SetLength(func->scriptData->byteCode.GetLength());
+	if( !func->scriptData->byteCode.GetLength() ||
+	    !stackSize.SetLength(func->scriptData->byteCode.GetLength()) )
+	{
+		error = true;
+		return;
+	}
 	memset(&stackSize[0], -1, stackSize.GetLength()*4);
 
 	// Add the first instruction to the list of unchecked code
@@ -3227,99 +3279,61 @@ void asCReader::CalculateStackNeeded(asCScriptFunction *func)
 		asUINT pos = paths[p];
 		int currStackSize = stackSize[pos];
 
-		asBYTE bc = *(asBYTE*)&func->scriptData->byteCode[pos];
-		if( bc == asBC_RET )
-			continue;
-
-		// Determine the change in stack size for this instruction
-		int stackInc = asBCInfo[bc].stackInc;
-		if( stackInc == 0xFFFF )
+		// Walk a basic block directly. Only jumps need work-list entries.
+		for(;;)
 		{
-			// Determine the true delta from the instruction arguments
-			if( bc == asBC_CALL ||
-				bc == asBC_CALLSYS ||
-				bc == asBC_Thiscall1 ||
-				bc == asBC_CALLBND ||
-				bc == asBC_ALLOC ||
-				bc == asBC_CALLINTF ||
-				bc == asBC_CallPtr )
+			asBYTE bc = *(asBYTE*)&func->scriptData->byteCode[pos];
+			if( bc == asBC_RET )
+				break;
+
+			const asUINT width = asBCTypeSize[asBCInfo[bc].type];
+			if( !width || width > stackSize.GetLength() - pos ) { error = true; return; }
+
+			// Determine the change in stack size for this instruction
+			int stackInc = asBCInfo[bc].stackInc;
+			if( stackInc == 0xFFFF )
 			{
-				asCScriptFunction *called = GetCalledFunction(func, pos);
-				if( called )
+				// Determine the true delta from the instruction arguments
+				if( bc == asBC_CALL ||
+					bc == asBC_CALLSYS ||
+					bc == asBC_Thiscall1 ||
+					bc == asBC_CALLBND ||
+					bc == asBC_ALLOC ||
+					bc == asBC_CALLINTF ||
+					bc == asBC_CallPtr )
 				{
-					stackInc = -called->GetSpaceNeededForArguments();
-					if( called->objectType )
-						stackInc -= AS_PTR_SIZE;
-					if( called->DoesReturnOnStack() )
-						stackInc -= AS_PTR_SIZE;
+					asCScriptFunction *called = GetCalledFunction(func, pos);
+					if( called )
+					{
+						stackInc = -called->GetSpaceNeededForArguments();
+						if( called->objectType )
+							stackInc -= AS_PTR_SIZE;
+						if( called->DoesReturnOnStack() )
+							stackInc -= AS_PTR_SIZE;
+					}
+					else
+					{
+						// It is an allocation for an object without a constructor
+						asASSERT( bc == asBC_ALLOC );
+						stackInc = -AS_PTR_SIZE;
+					}
 				}
-				else
-				{
-					// It is an allocation for an object without a constructor
-					asASSERT( bc == asBC_ALLOC );
-					stackInc = -AS_PTR_SIZE;
-				}
 			}
-		}
 
-		currStackSize += stackInc;
-		asASSERT( currStackSize >= 0 );
+			currStackSize += stackInc;
+			asASSERT( currStackSize >= 0 );
 
-		if( currStackSize > largestStackUsed )
-			largestStackUsed = currStackSize;
+			if( currStackSize > largestStackUsed )
+				largestStackUsed = currStackSize;
 
-		if( bc == asBC_JMP )
-		{
-			// Find the label that we should jump to
-			int offset = asBC_INTARG(&func->scriptData->byteCode[pos]);
-			pos += 2 + offset;
-
-			// Add the destination as a new path
-			if( stackSize[pos] == -1 )
+			if( bc == asBC_JMP )
 			{
-				stackSize[pos] = currStackSize;
-				paths.PushLast(pos);
-			}
-			else
-				asASSERT(stackSize[pos] == currStackSize);
-			continue;
-		}
-		else if( bc == asBC_JZ    || bc == asBC_JNZ    ||
-				 bc == asBC_JLowZ || bc == asBC_JLowNZ ||
-				 bc == asBC_JS    || bc == asBC_JNS    ||
-				 bc == asBC_JP    || bc == asBC_JNP )
-		{
-			// Find the label that is being jumped to
-			int offset = asBC_INTARG(&func->scriptData->byteCode[pos]);
+				// Find the label that we should jump to
+				int offset = asBC_INTARG(&func->scriptData->byteCode[pos]);
+				pos += 2 + offset;
+				if( pos >= stackSize.GetLength() ) { error = true; return; }
 
-			// Add both paths to the code paths
-			pos += 2;
-			if( stackSize[pos] == -1 )
-			{
-				stackSize[pos] = currStackSize;
-				paths.PushLast(pos);
-			}
-			else
-				asASSERT(stackSize[pos] == currStackSize);
-
-			pos += offset;
-			if( stackSize[pos] == -1 )
-			{
-				stackSize[pos] = currStackSize;
-				paths.PushLast(pos);
-			}
-			else
-				asASSERT(stackSize[pos] == currStackSize);
-
-			continue;
-		}
-		else if( bc == asBC_JMPP )
-		{
-			pos++;
-
-			// Add all subsequent JMP instructions to the path
-			while( *(asBYTE*)&func->scriptData->byteCode[pos] == asBC_JMP )
-			{
+				// Add the destination as a new path
 				if( stackSize[pos] == -1 )
 				{
 					stackSize[pos] = currStackSize;
@@ -3327,23 +3341,66 @@ void asCReader::CalculateStackNeeded(asCScriptFunction *func)
 				}
 				else
 					asASSERT(stackSize[pos] == currStackSize);
-				pos += 2;
+				break;
 			}
-			continue;
-		}
-		else
-		{
-			// Add next instruction to the paths
-			pos += asBCTypeSize[asBCInfo[bc].type];
-			if( stackSize[pos] == -1 )
+			else if( bc == asBC_JZ    || bc == asBC_JNZ    ||
+					 bc == asBC_JLowZ || bc == asBC_JLowNZ ||
+					 bc == asBC_JS    || bc == asBC_JNS    ||
+					 bc == asBC_JP    || bc == asBC_JNP )
 			{
-				stackSize[pos] = currStackSize;
-				paths.PushLast(pos);
-			}
-			else
-				asASSERT(stackSize[pos] == currStackSize);
+				// Find the label that is being jumped to
+				int offset = asBC_INTARG(&func->scriptData->byteCode[pos]);
 
-			continue;
+				// Add both paths to the code paths
+				pos += 2;
+				if( pos >= stackSize.GetLength() ) { error = true; return; }
+				if( stackSize[pos] == -1 )
+				{
+					stackSize[pos] = currStackSize;
+					paths.PushLast(pos);
+				}
+				else
+					asASSERT(stackSize[pos] == currStackSize);
+
+				pos += offset;
+				if( pos >= stackSize.GetLength() ) { error = true; return; }
+				if( stackSize[pos] == -1 )
+				{
+					stackSize[pos] = currStackSize;
+					paths.PushLast(pos);
+				}
+				else
+					asASSERT(stackSize[pos] == currStackSize);
+
+				break;
+			}
+			else if( bc == asBC_JMPP )
+			{
+				pos++;
+
+				// Add all subsequent JMP instructions to the path
+				while( pos < stackSize.GetLength() && *(asBYTE*)&func->scriptData->byteCode[pos] == asBC_JMP )
+				{
+					if( stackSize[pos] == -1 )
+					{
+						stackSize[pos] = currStackSize;
+						paths.PushLast(pos);
+					}
+					else
+						asASSERT(stackSize[pos] == currStackSize);
+					pos += 2;
+				}
+				break;
+			}
+
+			pos += width;
+			if( pos >= stackSize.GetLength() ) { error = true; return; }
+			if( stackSize[pos] != -1 )
+			{
+				asASSERT(stackSize[pos] == currStackSize);
+				break;
+			}
+			stackSize[pos] = currStackSize;
 		}
 	}
 
@@ -3535,7 +3592,7 @@ int asCReader::AdjustGetOffset(int offset, asCScriptFunction *func, asDWORD prog
 	// Find out which function that will be called
 	asCScriptFunction *calledFunc = 0;
 	int stackDelta = 0;
-	for( asUINT n = programPos; func->scriptData->byteCode.GetLength(); )
+	for( asUINT n = programPos; n < func->scriptData->byteCode.GetLength(); )
 	{
 		asBYTE bc = *(asBYTE*)&func->scriptData->byteCode[n];
 		if( bc == asBC_CALL ||

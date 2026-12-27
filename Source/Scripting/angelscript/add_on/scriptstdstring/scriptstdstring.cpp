@@ -1,4 +1,5 @@
 #include "scriptstdstring.h"
+#include <mutex>
 #include <assert.h>  // assert()
 #include <sstream>   // std::stringstream
 #include <string.h>  // strstr()
@@ -39,6 +40,7 @@ class CStdStringFactory : public asIStringFactory {
 
     const void *GetStringConstant(const char *data, asUINT length) override {
         string str(data, length);
+        std::lock_guard<std::mutex> lock(cacheMutex);
         map_t::iterator it = stringCache.find(str);
         if (it != stringCache.end())
             it->second++;
@@ -52,6 +54,7 @@ class CStdStringFactory : public asIStringFactory {
         if (str == 0)
             return asERROR;
 
+        std::lock_guard<std::mutex> lock(cacheMutex);
         map_t::iterator it = stringCache.find(*reinterpret_cast<const string *>(str));
         if (it == stringCache.end())
             return asERROR;
@@ -75,7 +78,9 @@ class CStdStringFactory : public asIStringFactory {
         return asSUCCESS;
     }
 
-    // TODO: Make sure the access to the string cache is thread safe
+    // Independent NPC modules share this factory. Their bytecode loaders may
+    // intern literals concurrently. The strings stay immutable while leased.
+    std::mutex cacheMutex;
     map_t stringCache;
 };
 

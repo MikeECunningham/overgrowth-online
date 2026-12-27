@@ -86,7 +86,7 @@ protected:
 
 	asCTypeInfo *      FindType(int idx);
 	int                FindTypeId(int idx);
-	short              FindObjectPropOffset(asWORD index);
+	short              FindObjectPropOffset(asWORD index, asCObjectProperty *&lastCompositeProp);
 	asCScriptFunction *FindFunction(int idx);
 
 	// After loading, each function needs to be translated to update pointers, function ids, etc
