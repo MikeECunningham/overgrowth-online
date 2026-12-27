@@ -79,7 +79,9 @@ namespace crnlib
 
    private:
       sem_t* m_sem;
-      const char* m_name;
+#ifdef __linux__
+      sem_t m_local;
+#endif
    };
 
    class spinlock
