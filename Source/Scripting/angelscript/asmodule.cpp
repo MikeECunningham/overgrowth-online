@@ -265,7 +265,8 @@ class CBytecodeStream : public asIBinaryStream {
     FILE* f;
 };
 
-const uint32_t script_bytecode_ver = 10;
+// Version 11 keeps temporary destructors within short-circuited branches.
+const uint32_t script_bytecode_ver = 11;
 const uint32_t script_bytecode_program_build_length = 512;
 
 // A roster can create dozens of movement VMs at once. Share the compiler

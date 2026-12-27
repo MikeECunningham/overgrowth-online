@@ -14481,6 +14481,9 @@ void asCCompiler::CompileBooleanOperator(asCScriptNode *node, asCExprContext *lc
 			ConvertToVariable(rctx);
 			ReleaseTemporaryVariable(rctx->type, &rctx->bc);
 			rctx->bc.InstrW_W(asBC_CpyVtoV4, offset, rctx->type.stackOffset);
+			// Overdone change: keep deferred cleanup and out arguments inside
+			// the branch that constructs them, e.g. ready && GetPath(a, b).success.
+			ProcessDeferredParams(rctx);
 			MergeExprBytecode(ctx, rctx);
 			ctx->bc.Label((short)label2);
 
