@@ -4,6 +4,7 @@
 //    Description: Unit tests for character snapshots (Online/char_snapshot.h)
 //        License: Apache-2.0, like the rest of the engine (see LICENSE)
 //-----------------------------------------------------------------------------
+#include <Objects/morph_sample.h>
 #include <Online/char_snapshot.h>
 #include <Math/vec3math.h>
 
@@ -367,5 +368,20 @@ void charsnap::test<8>() {
     Frame g;
     ensure("read", Read(buf.data(), buf.size(), offset, g));
     ensure("resumed flag", g.resumed);
+}
+
+template <>
+template <>
+void charsnap::test<9>() {
+    // Even the largest representable snapshot value must not stretch a face.
+    ensure("neutral", !MorphSample::Active(0.0f));
+    ensure("full weight", MorphSample::Active(1.0f));
+    ensure("bad weight", !MorphSample::Active(32.767f));
+    const MorphSample expression(4, 2.25f);
+    ensure("remote blend", expression.first == 2 && expression.second == 3 && expression.fraction == 0.25f);
+    const MorphSample last(4, 32.767f);
+    ensure("last shape", last.first == 3 && last.second == 3 && last.fraction == 0.0f);
+    const MorphSample start(2, -2.0f);
+    ensure("first shape", start.first == 0 && start.fraction == 0.0f);
 }
 }  // namespace tut

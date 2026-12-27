@@ -82,26 +82,27 @@ struct BlendableAnimation {
 };
 
 struct MorphSource;
+struct MorphTargetStateStorage;
 struct MorphTarget {
     std::string name;
     int model_id[4] = {-1, -1, -1, -1};
     bool model_copy[4] = {};
-    float default_val;
-    float anim_weight;
-    float script_weight;
-    float script_weight_weight;
-    float disp_weight;
-    float weight;
-    float old_weight;
-    float mod_weight;  // used for multiplayer sync
-    unsigned short checksum;
+    float default_val = 0.0f;
+    float anim_weight = 0.0f;
+    float script_weight = 0.0f;
+    float script_weight_weight = 0.0f;
+    float disp_weight = 0.0f;
+    float weight = 0.0f;
+    float old_weight = 0.0f;
+    float mod_weight = 0.0f;  // used for multiplayer sync
+    unsigned short checksum = 0;
     std::vector<int> modified_verts[4];
     std::vector<char> verts_modified[4];
     std::vector<int> modified_tc[4];
     std::vector<char> tc_modified[4];
     std::vector<MorphTarget> morph_targets;
 
-    void PreDrawCamera(int num, int progress, int lod_level, uint32_t char_id = 0);
+    void PreDrawCamera(int num, int progress, int lod_level, const MorphTargetStateStorage *streamed = nullptr);
     void UpdateForInterpolation();
     void Load(const std::string &base_model_name,
               int base_model_id,
@@ -192,7 +193,6 @@ class RiggedTransformedVertexGetter : public BloodSurface::TransformedVertexGett
 typedef std::list<AttachmentSlot> AttachmentSlotList;
 typedef std::map<int, WeapAnimInfo> WeapAnimInfoMap;
 struct NetworkBone;
-struct MorphTargetStateStorage;
 class RiggedObject : public Object {
     struct {
         ASFunctionHandle handle_animation_event;
