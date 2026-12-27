@@ -2,6 +2,7 @@
 // tufts standing on a lawn; here some of them grow together, of every size and leaning apart, into one piece about a metre across,
 // and a few of those cover the ground. Also the leaves that lie in a wood. Made with the trees (EnsureForestTrees), once.
 #include "tree_baker.h"
+#include "stock_path.h"
 
 #include <cmath>
 #include <cstdio>
@@ -20,7 +21,7 @@ struct Mesh {
     std::vector<int> f;  // corners, three to a triangle: place, texture, normal
 };
 std::string read(const std::string& path) {
-    std::ifstream f(fs::u8path(path), std::ios::binary);
+    std::ifstream f(StockPath(path), std::ios::binary);
     std::stringstream s;
     s << f.rdbuf();
     return s.str();

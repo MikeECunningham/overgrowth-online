@@ -20,19 +20,22 @@ On MacOSX, you'll need to install XCode and CMake before you can compile the pro
 
 After that you may need to start XCode once before building the project, to ensure that everything is configured. You may also have to install the command line XCode tools.
 
-## Generic Linux
+## Linux (x86-64)
 
-You'll need a GCC compiler, OpenGL, CMake, SDL2, SDL2_net, GTK 2, Ogg, Vorbis, FreeImage, OpenAL, libjpeg, bzip2 and FreeType.
+Use a C++17 compiler, CMake 3.22.1 or newer, and a graphics driver with Vulkan or OpenGL support.
+The standalone network build needs OpenSSL, the Protobuf headers and the matching `protoc` compiler.
 
-## Fedora
+On Fedora
 
-The following command should install all necessary dependencies to build Overgrowth.
-```sudo dnf install gcc-c++ cmake make 'pkgconfig(gl)' 'pkgconfig(glu)' 'pkgconfig(sdl2)' 'pkgconfig(SDL2_net)' 'pkgconfig(gtk+-2.0)' 'pkgconfig(ogg)' 'pkgconfig(vorbis)' 'pkgconfig(openal)' 'pkgconfig(libjpeg)' 'pkgconfig(bzip2)' 'pkgconfig(freetype2)'```
+```sh
+sudo dnf install gcc-c++ cmake git make python3 'pkgconfig(gl)' 'pkgconfig(glu)' 'pkgconfig(sdl2)' 'pkgconfig(SDL2_net)' 'pkgconfig(gtk+-2.0)' 'pkgconfig(ogg)' 'pkgconfig(vorbis)' 'pkgconfig(openal)' 'pkgconfig(libjpeg)' 'pkgconfig(libpng)' 'pkgconfig(zlib)' 'pkgconfig(bzip2)' 'pkgconfig(freetype2)' openssl-devel protobuf-devel protobuf-compiler
+```
 
-## Ubuntu
+On Debian or Ubuntu
 
-The following command should install all necessary dependencies to build Overgrowth.
-```sudo apt install build-essential cmake mesa-common-dev libsdl2-dev libsdl2-net-dev libgtk2.0-dev libogg-dev libvorbis-dev libopenal-dev libjpeg-dev libbz2-dev libfreetype-dev```
+```sh
+sudo apt install build-essential cmake git pkg-config python3 mesa-common-dev libglu1-mesa-dev libsdl2-dev libsdl2-net-dev libgtk2.0-dev libogg-dev libvorbis-dev libopenal-dev libjpeg-dev libpng-dev zlib1g-dev libbz2-dev libfreetype-dev libssl-dev libprotobuf-dev protobuf-compiler
+```
 
 # How To Compile
 
@@ -62,10 +65,22 @@ The following command should install all necessary dependencies to build Overgro
 
 ## Linux
 
-1. Go to the folder of the project
-2. Create a build directory ```$ mkdir Build```
-3. Switch the terminal to the directory you just created. ```% cd Build```
-4. Run cmake to generate Makefiles, include the path to an already installed instance of Overgrowth ```$ cmake ../Projects -DAUX_DATA="/path/to/installed/Overgrowth"```
-5. Run make to build the game ```$ make```
-6. Run the game by first moving to the project directory ```$ cd ..```
-7. Then start the game ```$ Build/Release/Overgrowth.x86_64```
+From the repository root, configure a standalone network client and start it with the installed game data.
+
+```sh
+cmake -S Projects -B Build -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_OGDA=OFF -DENABLE_STEAMWORKS=OFF -DENABLE_GAMENETWORKINGSOCKETS=ON
+cmake --build Build --target Overgrowth --parallel 6
+./play-linux.sh
+```
+
+The launcher searches the default Steam libraries, including Flatpak. For a custom library use
+`OVERGROWTH_DATA="/path/to/steamapps/common/Overgrowth" ./play-linux.sh`.
+It leaves the installed game untouched. Use `OG_BUILD_DIR` to change the build folder.
+Configuration and logs live under `~/.local/share/OvergrowthOnline` by default.
+
+The first build fetches pinned sources for GameNetworkingSockets 1.4.0 and glslang 16.2.0.
+For offline builds, pass `-DOVERGROWTH_GNS_SOURCE_DIR=/path/to/GameNetworkingSockets` and
+`-DOVERGROWTH_GLSLANG_SOURCE_DIR=/path/to/glslang` to CMake.
+The Vulkan compiler loads from `Build/lib64`. If you already provide matching
+`libglslang.so` and `libglslang-default-resource-limits.so`, use `-DBUILD_LINUX_GLSLANG=OFF`.

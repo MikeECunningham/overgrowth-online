@@ -116,7 +116,7 @@ The installer puts a small launcher in place of `Overgrowth.exe` and keeps the o
 <details>
 <summary><b>Does it run on Linux or macOS?</b></summary>
 
-No, only on 64-bit Windows.
+The downloadable build is for 64-bit Windows. On 64-bit Linux, [build the standalone client](COMPILING.md#linux) to play by IP. Steam invites require the Steam build. macOS is unsupported.
 </details>
 
 ## For developers
@@ -124,7 +124,7 @@ No, only on 64-bit Windows.
 Only code and the project's own files are in this repository. The game's art, levels and sounds come from your copy of Overgrowth.
 
 - [Documentation](Docs/README.md): all pages, ours and Wolfire's.
-- [Compiling](COMPILING.md): Wolfire's guide to building the game. Overgrowth Online is built and tested on Windows only.
+- [Compiling](COMPILING.md): building the game from source, including Linux multiplayer.
 - [Rendering](Docs/Rendering.md): the new renderer compared to the original.
 - [Networking](Docs/Networking.md): how online play works.
 - [Building levels together](Docs/Building-Levels.md): what several people can do in one editor.

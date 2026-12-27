@@ -37,6 +37,7 @@
 #include <Math/overgrowth_geometry.h>
 #include <Game/color_tint_component.h>
 
+#include <cmath>
 #include <memory>
 #include <list>
 

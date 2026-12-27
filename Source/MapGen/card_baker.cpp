@@ -5,6 +5,7 @@
 //
 // Overgrowth Online: see card_baker.h
 #include "card_baker.h"
+#include "stock_path.h"
 
 #include <algorithm>
 #include <atomic>
@@ -87,7 +88,7 @@ struct Picture {
     }
 
     bool read(const std::string& path) {
-        std::ifstream f(std::filesystem::u8path(path + "_converted.dds"), std::ios::binary);
+        std::ifstream f(StockPath(path + "_converted.dds"), std::ios::binary);
         if (!f) return false;
         const std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
         if (b.size() < 136 || memcmp(b.data(), "DDS ", 4)) return false;

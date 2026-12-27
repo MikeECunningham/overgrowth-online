@@ -27,8 +27,13 @@ bool write_file(const std::string& path, const std::string& data) {
     }
     std::error_code e;
     std::filesystem::create_directories(std::filesystem::u8path(path).parent_path(), e);
+#ifdef _WIN32
     FILE* f = nullptr;
     if (_wfopen_s(&f, std::filesystem::u8path(path).c_str(), L"wb") != 0 || !f) return false;
+#else
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+#endif
     bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
     return fclose(f) == 0 && ok;
 }

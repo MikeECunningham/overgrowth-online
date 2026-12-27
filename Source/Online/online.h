@@ -574,8 +574,8 @@ class Online {
     // Script API.md). Players by the API's ids: the host 0, guests 1.. (inside, the host's
     // PlayerID is 255 and a guest's peer is its player)
     static const int kScriptApiVersion = 1;
-    static const size_t kScriptChannelMax = 64;
-    static const size_t kScriptTextMax = 16384;
+    static constexpr size_t kScriptChannelMax = 64;
+    static constexpr size_t kScriptTextMax = 16384;
     int ApiPlayerID(PlayerID id) const { return id == (PlayerID)-1 ? 0 : (int)id; }
     int OwnApiPlayerID() const;
     std::vector<int> ApiPlayerIDs() const;

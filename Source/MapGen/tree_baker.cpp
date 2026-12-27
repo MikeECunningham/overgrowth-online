@@ -1,6 +1,7 @@
 #include "tree_baker.h"
 #include "card_baker.h"
 #include "bark.h"
+#include "stock_path.h"
 
 #include <algorithm>
 #include <array>
@@ -41,7 +42,7 @@ struct Box {
 Box box_of(const std::vector<Tri>& t) { Box b; for (const Tri& a : t) for (const Corner& c : a.c) b.add(c.p); return b; }
 
 bool read_text(const std::string& path, std::string* s) {
-    std::ifstream f(fs::u8path(path), std::ios::binary);
+    std::ifstream f(StockPath(path), std::ios::binary);
     if (!f) return false;
     std::stringstream b; b << f.rdbuf(); *s = b.str();
     return true;

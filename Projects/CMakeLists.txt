@@ -15,6 +15,11 @@
 #-----------------------------------------------------------------------------
 CMAKE_MINIMUM_REQUIRED(VERSION 3.5) #Version of cmake in steam-runtime
 
+# Several bundled dependencies still request pre-3.5 CMake policies.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0 AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
+
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -206,6 +211,8 @@ ENDIF()
 #define platform variables
 IF(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     SET(LINUX TRUE)
+    # The generator and mod guard use std::filesystem, as in the MSVC build.
+    set(CMAKE_CXX_STANDARD 17)
 ENDIF()
 
 if(LINUX)
@@ -265,6 +272,10 @@ IF(LINUX)
     FIND_PACKAGE(SDL2 REQUIRED)
     FIND_PACKAGE(SDL2NET REQUIRED)
     FIND_PACKAGE(OpenAL REQUIRED)
+    IF(ENABLE_GAMENETWORKINGSOCKETS AND NOT ENABLE_STEAMWORKS)
+        INCLUDE(OvergrowthGameNetworkingSockets)
+        overgrowth_configure_gns()
+    ENDIF()
 ENDIF()
 
 #Build static libraries only for subprojects
@@ -636,7 +647,7 @@ IF(ENABLE_STEAMWORKS)
     INCLUDE_DIRECTORIES(
         ${STEAMWORKS_SDK}/public/steam
     )
-ELSEIF(ENABLE_GAMENETWORKINGSOCKETS)
+ELSEIF(ENABLE_GAMENETWORKINGSOCKETS AND NOT LINUX)
     INCLUDE_DIRECTORIES(
         ${LIBDIR}/GameNetworkingSockets-1.4.0/include/steam
     )
@@ -1280,11 +1291,13 @@ IF(BUILD_OVERGROWTH)
     target_add_grouped_source(Overgrowth MapGen)
     target_add_grouped_source(Overgrowth Weather)
     target_add_grouped_source(Overgrowth Water)
+    # Match the standalone map generator for a given seed.
+    FILE(GLOB MAPGEN_SRCS ${SRCDIR}/MapGen/*.cpp)
     IF(MSVC)
-        # Overgrowth Online: the map generator, built as Tools/mapgen builds it (the same seed, the same map)
-        FILE(GLOB MAPGEN_SRCS ${SRCDIR}/MapGen/*.cpp)
         SET_SOURCE_FILES_PROPERTIES(${MAPGEN_SRCS} PROPERTIES COMPILE_FLAGS "/std:c++17 /fp:strict /utf-8")
         SET_SOURCE_FILES_PROPERTIES(${SRCDIR}/Internal/mod_guard.cpp PROPERTIES COMPILE_FLAGS "/std:c++17")
+    ELSEIF(LINUX AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        SET_SOURCE_FILES_PROPERTIES(${MAPGEN_SRCS} PROPERTIES COMPILE_FLAGS "-ffp-contract=off")
     ENDIF()
     target_add_grouped_source(Overgrowth Testing)
     target_add_grouped_source(Overgrowth Online/Message)
@@ -1493,6 +1506,7 @@ IF(BUILD_OVERGROWTH)
     ENDIF()
 
     IF(LINUX)
+        INCLUDE(OvergrowthLinuxShaders)
         TARGET_LINK_LIBRARIES(Overgrowth
             SDL2
             ${SDL2NET_LIBRARY}
@@ -1515,7 +1529,9 @@ IF(BUILD_OVERGROWTH)
             TARGET_LINK_LIBRARIES(Overgrowth
 		    steam_api
 	    )
-	ENDIF()
+        ELSEIF(ENABLE_GAMENETWORKINGSOCKETS)
+            TARGET_LINK_LIBRARIES(Overgrowth Overgrowth::GameNetworkingSockets)
+        ENDIF()
 
         IF(BREAKPAD)
             TARGET_LINK_LIBRARIES(Overgrowth

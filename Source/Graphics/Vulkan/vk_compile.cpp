@@ -149,9 +149,12 @@ bool Load() {
     g.from = "the library path";
 #endif
     if (!lib || !limits) {
-        LOGE << "Vulkan: no glslang (glslang.dll and glslang-default-resource-limits.dll beside the game): programs missing from "
-                "the SPIR-V build can't be made"
-             << std::endl;
+#ifdef _WIN32
+        const char* needed = "glslang.dll and glslang-default-resource-limits.dll beside the game";
+#else
+        const char* needed = "libglslang.so and libglslang-default-resource-limits.so on the library path";
+#endif
+        LOGE << "Vulkan: no glslang (" << needed << "): programs missing from the SPIR-V build can't be made" << std::endl;
         return false;
     }
     decltype(&glslang_default_resource) default_resource = NULL;
